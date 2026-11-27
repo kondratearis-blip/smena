@@ -1,0 +1,6 @@
+{
+  "name": "smena-api",
+  "private": true,
+  "type": "module",
+  "description": "Облако «Смены»: Cloudflare Worker + Durable Objects (SQLite)"
+}

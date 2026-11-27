@@ -1,0 +1,23 @@
+// Облако «Смены»: Worker smena-api + Durable Objects на SQLite.
+// Локально: wrangler dev --port 8787. Выкладка (wrangler deploy) — только по решению владельца проекта.
+// Отдельный бесплатный аккаунт Cloudflare «smena» (с 14.11.2026): лимиты не делятся с другими проектами.
+{
+  "name": "smena-api",
+  "account_id": "dc4cebc0b46ef502e4fb6da0ff3e5655",
+  "main": "src/index.js",
+  "compatibility_date": "2025-09-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "BUSINESS", "class_name": "Business" },
+      { "name": "REGISTRY", "class_name": "Registry" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Business", "Registry"] }
+  ]
+}
