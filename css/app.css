@@ -969,3 +969,20 @@ button.sd-day:hover { border-color: color-mix(in srgb, var(--ink) 35%, var(--lin
   .mcal__day { height: 38px; font-size: 13px; }
 }
 @media print { .period-kinds { display: none !important; } }
+
+/* ---------- «Зарплата»: правка записей и смен из строки ведомости ---------- */
+/* Раскрытая строка — липкий блок шириной с видимую часть таблицы: на телефоне таблица прокручивается вбок,
+   а записи, кнопки «Изменить» / «Удалить» и форма остаются на экране */
+.pay-detail { position: sticky; left: 0; display: grid; gap: 10px; max-width: 860px; padding-top: 6px; }
+@media (max-width: 960px) { .pay-detail { width: calc(100vw - 2 * clamp(16px, 2.6vw, 36px) - 26px); } }
+.adj__act { display: flex; flex: none; gap: 2px; }
+.adj-form .select { max-width: 100%; }
+@media (max-width: 560px) {
+  .adj { padding: 6px 6px 6px 10px; }
+  .adj-form > * { flex: 1 1 auto; }
+  .adj-form .input[name="amount"] { width: auto !important; flex-basis: 110px; }
+  .adj-form .btn { flex: 1 1 100%; min-height: 42px; }
+}
+/* Кнопки «Изменить» / «Удалить» у записи: на телефоне и сенсорном экране — квадрат 40 px */
+@media (max-width: 640px), (pointer: coarse) { .adj__act .btn--icon { width: 40px; min-height: 40px; } }
+.adj-hint:empty { display: none; }
