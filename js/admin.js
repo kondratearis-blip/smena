@@ -127,6 +127,65 @@ var Admin = (function () {
     if (i >= 0) list[i] = row; else list.push(row);
   }
 
+  /* ---------- Команды ---------- */
+  // Фильтр по команде общий для «Сотрудников», «Графика», «Табеля» и «Зарплаты»: '' — все, '_none' — без команды
+  var TEAM_KEY = 'smena.teamFilter';
+  // Старый сервер или старый Code.gs не знают про команды — teamsList в настройках нет
+  function teamsSupported() { return !!(state.settings && state.settings.teamsList); }
+  function teams() { return (state.settings && state.settings.teamsList) || []; }
+  function teamById(id) { return id ? teams().filter(function (t) { return t.id === id; })[0] || null : null; }
+  function teamOf(s) { return s ? teamById(s.teamId) : null; }
+  // Значение держим в памяти, localStorage — только копия между заходами (в приватном режиме его может не быть)
+  var teamFilterValue = null;
+  function teamFilter() {
+    var v = teamFilterValue;
+    if (v === null) { try { v = localStorage.getItem(TEAM_KEY) || ''; } catch (e) { v = ''; } }
+    if (!teams().length || (v !== '_none' && !teamById(v))) v = '';
+    return v;
+  }
+  function setTeamFilter(v) {
+    teamFilterValue = v || '';
+    try { localStorage.setItem(TEAM_KEY, teamFilterValue); } catch (e) { /* приватный режим */ }
+  }
+  // Сотрудник (или его id) проходит фильтр по команде
+  function inTeam(s) {
+    var f = teamFilter();
+    if (!f) return true;
+    var t = teamOf(typeof s === 'string' ? staffById(s) : s);
+    return f === '_none' ? !t : !!t && t.id === f;
+  }
+  function teamFilterName() { var f = teamFilter(); return f === '_none' ? 'Без команды' : f ? teamById(f).name : ''; }
+  function teamSelect() {
+    if (!teams().length) return '';
+    var f = teamFilter();
+    return '<select class="input select team-select" data-team-filter aria-label="Команда">' +
+      '<option value="">Все команды</option>' +
+      teams().map(function (t) { return '<option value="' + esc(t.id) + '"' + (f === t.id ? ' selected' : '') + '>' + esc(t.name) + '</option>'; }).join('') +
+      '<option value="_none"' + (f === '_none' ? ' selected' : '') + '>Без команды</option></select>';
+  }
+  function bindTeamSelect(scope, onChange) {
+    var sel = $('[data-team-filter]', scope);
+    if (sel) sel.addEventListener('change', function () { setTeamFilter(sel.value); onChange(); });
+  }
+  function teamBadge(s) {
+    var t = teamOf(s);
+    return t ? '<span class="team-badge" style="--c:' + esc(t.color) + '">' + esc(t.name) + '</span>' : '';
+  }
+  // Сотрудники по командам в порядке списка команд, в конце — без команды. Пустые группы пропускаем
+  function groupByTeam(list) {
+    var groups = teams().map(function (t) { return { team: t, staff: [] }; }), none = { team: null, staff: [] };
+    list.forEach(function (s) {
+      var t = teamOf(s), g = t ? groups.filter(function (x) { return x.team.id === t.id; })[0] : none;
+      g.staff.push(s);
+    });
+    return groups.concat([none]).filter(function (g) { return g.staff.length; });
+  }
+  // После saveTeam / deleteTeam: свежие настройки и сотрудники
+  function applyTeams(d) {
+    state.settings = d.settings;
+    d.staff.forEach(function (s) { upsert(state.staff, s); });
+  }
+
   /* ---------- Код компании (облако) ---------- */
   // Крупный код компании с кнопкой «Скопировать»: его вводят сотрудники без ссылки
   function bizCodeRow() {
@@ -482,13 +541,28 @@ var Admin = (function () {
       if (state.openAddStaff) { state.openAddStaff = false; editor(null); }
     }
     function draw() {
-      var list = state.staff.filter(function (s) { return showArchived ? s.active !== '1' : s.active === '1'; }).sort(function (a, b) { return a.name.localeCompare(b.name, 'ru'); });
+      var all = state.staff.filter(function (s) { return showArchived ? s.active !== '1' : s.active === '1'; }).sort(function (a, b) { return a.name.localeCompare(b.name, 'ru'); });
+      var list = all.filter(inTeam);
       var archivedCount = state.staff.filter(function (s) { return s.active !== '1'; }).length;
       el.innerHTML = head('Сотрудники', activeStaff().length + ' ' + Ui.plural(activeStaff().length, 'человек', 'человека', 'человек') + ' в команде',
         (archivedCount ? '<div class="seg" role="group" aria-label="Показать"><button type="button" data-arch="0" aria-pressed="' + !showArchived + '">Работают</button><button type="button" data-arch="1" aria-pressed="' + showArchived + '">Архив · ' + archivedCount + '</button></div>' : '') +
+        (!teams().length ? '<button class="btn" type="button" data-team-new>' + icon('users') + 'Разделить на команды</button>' : '') +
         '<button class="btn btn--primary" type="button" data-add>' + icon('plus') + 'Сотрудник</button>') +
-        (list.length ? '<div class="staff-grid">' + list.map(card).join('') + '</div>' : '<div class="card"><div class="empty"><b>' + (showArchived ? 'Архив пуст' : 'Добавьте первого сотрудника') + '</b>' + (showArchived ? '' : 'Укажите имя и ставку — система выдаст код для входа.') + '</div></div>');
+        teamsBar(all) +
+        (list.length ? '<div class="staff-grid">' + list.map(card).join('') + '</div>' : '<div class="card"><div class="empty"><b>' + (showArchived ? (teamFilter() && all.length ? 'В архиве нет людей из этой команды' : 'Архив пуст') : teamFilter() ? 'В этой команде пока никого' : 'Добавьте первого сотрудника') + '</b>' + (showArchived ? (teamFilter() && all.length ? 'Выберите «Все», чтобы увидеть весь архив.' : '') : teamFilter() ? 'Добавьте людей кнопкой «Изменить» у команды или в карточке сотрудника.' : 'Укажите имя и ставку — система выдаст код для входа.') + '</div></div>');
       el.querySelector('[data-add]').addEventListener('click', function () { editor(null); });
+      $$('[data-tf]', el).forEach(function (b) {
+        b.addEventListener('click', function () {
+          var v = b.getAttribute('data-tf'), bar = b.closest('.teams-bar'), x = bar ? bar.scrollLeft : 0;
+          setTeamFilter(v); draw();
+          // Полоса перерисована: возвращаем прокрутку (на телефоне она листается вбок) и фокус на тот же чип
+          var nb = $('.teams-bar', el); if (nb) nb.scrollLeft = x;
+          var same = $$('[data-tf]', el).filter(function (c) { return c.getAttribute('data-tf') === v; })[0];
+          if (same) { try { same.focus({ preventScroll: true }); } catch (e) { same.focus(); } }
+        });
+      });
+      $$('[data-team-new]', el).forEach(function (b) { b.addEventListener('click', function () { teamEditor(null); }); });
+      $$('[data-team-edit]', el).forEach(function (b) { b.addEventListener('click', function () { teamEditor(teamById(b.getAttribute('data-team-edit'))); }); });
       $$('[data-arch]', el).forEach(function (b) { b.addEventListener('click', function () { showArchived = b.getAttribute('data-arch') === '1'; draw(); }); });
       $$('[data-edit]', el).forEach(function (b) { b.addEventListener('click', function () { editor(staffById(b.getAttribute('data-edit'))); }); });
       $$('[data-days]', el).forEach(function (b) { b.addEventListener('click', function () { Admin.staffDays(b.getAttribute('data-days')); }); });
@@ -496,10 +570,95 @@ var Admin = (function () {
       $$('[data-archive]', el).forEach(function (b) { b.addEventListener('click', function () { archive(staffById(b.getAttribute('data-archive'))); }); });
       Ui.animIn($$('.person', el), { y: 18, stagger: .05 });
     }
+    // Полоса команд: фильтр + «Изменить» у каждой команды + «Новая команда»
+    function teamsBar(all) {
+      if (!teams().length) return '';
+      var f = teamFilter();
+      var count = function (id) { return all.filter(function (s) { var t = teamOf(s); return id === '_none' ? !t : !!t && t.id === id; }).length; };
+      var none = count('_none');
+      var btn = function (val, label, n, color) {
+        return '<button class="team-chip" type="button" data-tf="' + esc(val) + '" aria-pressed="' + (f === val) + '"' + (color ? ' style="--c:' + esc(color) + '"' : '') + '>' + (color ? '<i class="team-dot" aria-hidden="true"></i>' : '') + esc(label) + ' <b>' + n + '</b></button>';
+      };
+      return '<div class="teams-bar" role="group" aria-label="Команды">' +
+        btn('', 'Все', all.length) +
+        teams().map(function (t) {
+          return '<span class="team-chip-group">' + btn(t.id, t.name, count(t.id), t.color) +
+            '<button class="btn btn--ghost btn--icon btn--sm" type="button" data-team-edit="' + esc(t.id) + '" aria-label="' + esc('Изменить команду ' + t.name) + '" title="Изменить команду">' + icon('edit') + '</button></span>';
+        }).join('') +
+        (none || f === '_none' ? btn('_none', 'Без команды', none) : '') +
+        '<button class="btn btn--sm btn--ghost" type="button" data-team-new>' + icon('plus') + 'Команда</button></div>';
+    }
+    // Создать или изменить команду: название, цвет, кто в ней
+    function teamEditor(t) {
+      var isNew = !t;
+      if (!teamsSupported()) {
+        Ui.modal({
+          title: 'Команды пока недоступны',
+          sub: esc(state.settings.teamsOff || (state.mode === 'google' ? 'Обновите Code.gs в Apps Script — после этого команды появятся.' : 'Сервер «Смены» ещё не обновлён. Команды появятся после обновления — данные не пострадают.')),
+          body: '', foot: '<button class="btn" type="button" data-close>Понятно</button>'
+        });
+        return;
+      }
+      t = t || { id: '', name: '', color: SmenaCore.COLORS[teams().length % SmenaCore.COLORS.length] };
+      var people = activeStaff();
+      var m = Ui.modal({
+        title: isNew ? 'Новая команда' : 'Команда «' + t.name + '»',
+        sub: 'Например, точка или филиал («Точка на Киевской»), отдел («Кухня») или смена («Смена А»). График, табель и зарплату можно смотреть по каждой.',
+        body: '<form id="teamForm" novalidate style="display:grid;gap:14px">' +
+          '<label class="field"><span>Название *</span><input class="input" name="name" required maxlength="40" value="' + esc(t.name) + '" placeholder="Точка на Киевской" autocomplete="off"></label>' +
+          '<div class="field"><span>Цвет</span><div class="colors" id="teamColor">' + SmenaCore.COLORS.map(function (c) { return '<button type="button" style="--c:' + c + '" data-color="' + c + '" aria-label="Цвет: ' + Ui.colorName(c) + '" title="' + Ui.colorName(c) + '" aria-pressed="' + (t.color === c) + '"></button>'; }).join('') + '</div></div>' +
+          '<fieldset class="field team-members"><legend>Кто в команде</legend>' +
+          (people.length ? people.map(function (s) {
+            var other = teamOf(s), mine = !isNew && s.teamId === t.id;
+            return '<label class="team-member"><input type="checkbox" name="m" value="' + esc(s.id) + '"' + (mine ? ' checked' : '') + '>' + Ui.avatar(s, 'sm') + '<span><b>' + esc(s.name) + '</b>' +
+              (other && !mine ? '<small>сейчас: ' + esc(other.name) + '</small>' : s.position ? '<small>' + esc(s.position) + '</small>' : '') + '</span></label>';
+          }).join('') : '<p class="muted">Сначала добавьте сотрудников.</p>') +
+          '<small class="muted">Один человек — в одной команде: если отметить того, кто уже в другой, он перейдёт сюда.</small></fieldset>' +
+          '<p class="login__error" id="teamErr" role="alert" style="text-align:left"></p></form>',
+        foot: (isNew ? '' : '<button class="btn btn--ghost btn--danger" type="button" data-team-del style="margin-right:auto">' + icon('trash') + 'Удалить</button>') +
+          '<button class="btn btn--ghost" type="button" data-close>Отмена</button><button class="btn btn--primary" type="submit" form="teamForm" id="teamSave">' + (isNew ? 'Создать' : 'Сохранить') + '</button>'
+      });
+      var color = t.color, form = m.el.querySelector('#teamForm'), err = m.el.querySelector('#teamErr');
+      // Состав отправляем разницей (кого добавили, кого убрали): список на экране мог устареть,
+      // а люди, добавленные в команду с другого устройства или из архива, так не потеряются
+      var initial = $$('input[name="m"]:checked', form).map(function (x) { return x.value; });
+      m.el.querySelector('#teamColor').addEventListener('click', function (e) {
+        var b = e.target.closest('[data-color]'); if (!b) return;
+        color = b.getAttribute('data-color');
+        $$('#teamColor [data-color]', m.el).forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+      });
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var name = String(form.elements.name.value).trim();
+        if (!name) { err.textContent = 'Укажите название'; form.elements.name.focus(); return; }
+        var checked = $$('input[name="m"]:checked', form).map(function (x) { return x.value; });
+        var req = { team: { id: t.id || undefined, name: name, color: color } };
+        var add = checked.filter(function (id) { return initial.indexOf(id) < 0; });
+        var remove = initial.filter(function (id) { return checked.indexOf(id) < 0; });
+        if (add.length) req.add = add;
+        if (remove.length) req.remove = remove;
+        Ui.busy(m.el.querySelector('#teamSave'), Api.call('saveTeam', req), 'Сохраняем…').then(function (d) {
+          applyTeams(d);
+          m.close();
+          draw();
+          Ui.toast(isNew ? 'Команда «' + d.team.name + '» создана' : 'Сохранено');
+        }).catch(function (x) { err.textContent = x.message; });
+      });
+      var del = m.el.querySelector('[data-team-del]');
+      if (del) del.addEventListener('click', function () {
+        Ui.confirm({ title: 'Удалить команду «' + t.name + '»?', text: 'Сотрудники останутся, просто без команды. Смены, табель и выплаты не меняются.', ok: 'Удалить', danger: true }).then(function (y) {
+          if (!y) return;
+          Api.call('deleteTeam', { id: t.id }).then(function (d) {
+            applyTeams(d);
+            m.close(); draw(); Ui.toast('Команда удалена');
+          }).catch(function (x) { err.textContent = x.message; });
+        });
+      });
+    }
     function card(s) {
       var arch = s.active !== '1';
       return '<article class="card person' + (arch ? ' is-archived' : '') + '">' +
-        '<div class="person__top">' + Ui.avatar(s, 'lg') + '<div style="min-width:0"><div class="person__name">' + esc(s.name) + '</div><div class="person__pos">' + esc(s.position || '—') + '</div></div></div>' +
+        '<div class="person__top">' + Ui.avatar(s, 'lg') + '<div style="min-width:0"><div class="person__name">' + esc(s.name) + '</div><div class="person__pos">' + esc(s.position || '—') + '</div>' + teamBadge(s) + '</div></div>' +
         '<div class="person__meta"><div><span>Оплата</span><b>' + esc(Ui.payLabel(s, cur())) + '</b></div><div><span>Телефон</span><b>' + (s.phone ? '<a href="tel:' + esc(s.phone.replace(/\s/g, '')) + '">' + esc(s.phone) + '</a>' : '—') + '</b></div>' +
         (U.isDate(s.startDate) ? '<div><span>Работает с</span><b>' + esc(dmy(s.startDate)) + '</b></div>' : '') +
         (arch && U.isDate(s.archivedAt) ? '<div><span>В архиве с</span><b>' + esc(dmy(s.archivedAt)) + '</b></div>' : '') + '</div>' +
@@ -513,7 +672,10 @@ var Admin = (function () {
     function editor(s) {
       var isNew = !s;
       // Новому сотруднику «Работает с» по умолчанию — сегодня (по часовому поясу заведения)
-      s = s || { name: '', position: '', phone: '', payType: 'hour', rate: '', color: SmenaCore.COLORS[state.staff.length % SmenaCore.COLORS.length], note: '', startDate: U.localDate(Date.now(), tz()) };
+      // Новый сотрудник при фильтре по команде сразу попадает в эту команду
+      var tf = teamFilter();
+      s = s || { name: '', position: '', phone: '', payType: 'hour', rate: '', color: SmenaCore.COLORS[state.staff.length % SmenaCore.COLORS.length], note: '', startDate: U.localDate(Date.now(), tz()), teamId: tf === '_none' ? '' : tf };
+      var withTeams = teamsSupported() && teams().length > 0;
       var m = Ui.modal({
         title: isNew ? 'Новый сотрудник' : 'Сотрудник',
         sub: isNew ? 'После сохранения появится код для входа — передайте его сотруднику.' : '',
@@ -521,6 +683,11 @@ var Admin = (function () {
           '<label class="field" style="grid-column:1/-1"><span>Имя и фамилия *</span><input class="input" name="name" required maxlength="60" value="' + esc(s.name) + '" autocomplete="off"></label>' +
           '<label class="field"><span>Должность</span><input class="input" name="position" maxlength="60" value="' + esc(s.position) + '" placeholder="Бариста"></label>' +
           '<label class="field"><span>Телефон</span><input class="input" name="phone" type="tel" maxlength="30" value="' + esc(s.phone) + '" placeholder="+996 …"></label>' +
+          (withTeams ? '<label class="field" style="grid-column:1/-1"><span>Команда</span><select class="input select" name="teamId"><option value="">Без команды</option>' +
+            teams().map(function (t) { return '<option value="' + esc(t.id) + '"' + (s.teamId === t.id ? ' selected' : '') + '>' + esc(t.name) + '</option>'; }).join('') +
+            // Команду создали на другом устройстве, а список ещё старый — показываем её, чтобы «Сохранить» её не стёр
+            (s.teamId && !teamById(s.teamId) ? '<option value="' + esc(s.teamId) + '" selected>Другая команда (обновите страницу)</option>' : '') +
+            '</select></label>' : '') +
           '<div class="field" style="grid-column:1/-1"><span>Как платим</span><div class="seg" role="group" aria-label="Тип оплаты" id="payType">' +
           ['hour', 'shift', 'month'].map(function (p) { return '<button type="button" data-pay="' + p + '" aria-pressed="' + (s.payType === p) + '">' + Ui.PAY_NAMES[p] + '</button>'; }).join('') + '</div></div>' +
           '<label class="field"><span id="rateLabel">Ставка</span><input class="input" name="rate" inputmode="decimal" value="' + esc(s.rate) + '" placeholder="0"></label>' +
@@ -532,6 +699,7 @@ var Admin = (function () {
       });
       var payType = s.payType, color = s.color;
       var form = m.el.querySelector('#staffForm');
+      var team0 = form.elements.teamId ? form.elements.teamId.value : '';
       var rateLabel = function () { m.el.querySelector('#rateLabel').textContent = payType === 'hour' ? 'Ставка за час, ' + cur() : payType === 'shift' ? 'Ставка за смену, ' + cur() : 'Оклад в месяц, ' + cur(); };
       rateLabel();
       m.el.querySelector('#payType').addEventListener('click', function (e) {
@@ -549,6 +717,8 @@ var Admin = (function () {
         e.preventDefault();
         var f = new FormData(form);
         var payload = { id: isNew ? undefined : s.id, name: f.get('name'), position: f.get('position'), phone: f.get('phone'), payType: payType, rate: f.get('rate'), color: color, note: f.get('note'), startDate: String(f.get('startDate') || '') };
+        // Команду отправляем, только если её выбрали или поменяли — иначе правка имени не трогает команду
+        if (withTeams && (isNew || String(f.get('teamId') || '') !== team0)) payload.teamId = String(f.get('teamId') || '');
         if (!String(payload.name).trim()) { m.el.querySelector('#staffErr').textContent = 'Укажите имя'; return; }
         if (payload.startDate && !U.isDate(payload.startDate)) { m.el.querySelector('#staffErr').textContent = 'Укажите дату «Работает с» полностью'; return; }
         Ui.busy(m.el.querySelector('#staffSave'), Api.call('saveStaff', { staff: payload }), 'Сохраняем…').then(function (d) {
@@ -1057,6 +1227,7 @@ var Admin = (function () {
   return {
     mount: mount, unmount: unmount, register: register, go: go, state: state,
     staffById: staffById, staffOf: staffOf, activeStaff: activeStaff, tz: tz, cur: cur, who: who, head: head, upsert: upsert,
+    teams: teams, teamOf: teamOf, teamFilter: teamFilter, teamFilterName: teamFilterName, inTeam: inTeam, teamSelect: teamSelect, bindTeamSelect: bindTeamSelect, groupByTeam: groupByTeam,
     entryEditor: entryEditor
   };
 })();

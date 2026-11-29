@@ -1,14 +1,16 @@
-/* «Смена» — график недели: таблица сотрудники × дни, кисть шаблонов, редактор смены, копирование недели. */
+/* «Смена» — график: таблица сотрудники × дни за выбранный период (неделя, месяц, половина месяца, свои даты),
+   кисть шаблонов, редактор смены с выбором дней месяца, копирование недели, часы и начисление по графику. */
 (function () {
   'use strict';
   var U = SmenaCore.util, esc = Ui.esc, icon = Ui.icon, $ = Ui.$, $$ = Ui.$$;
-  var el, state, monday, shifts = [], brush = null, painting = null, loading = false;
-  var seq = 0; // номер последнего запроса недели: ответы на устаревшие запросы отбрасываем
+  var PERIOD_KEY = 'smena.schedPeriod';
+  var el, state, period = null, shifts = [], brush = null, painting = null, loading = false;
+  var seq = 0; // номер последнего запроса периода: ответы на устаревшие запросы отбрасываем
   var brushSig = ''; // какой именно шаблон выбран кистью: индекс сдвигается, если шаблоны правили в настройках
 
   function render(container, st) {
     el = container; state = st;
-    monday = monday || U.mondayOf(state.today);
+    period = period || Period.load(PERIOD_KEY, state.today, Period.make('week', state.today));
     el.innerHTML = Admin.head('График', '', '') + '<div id="schedBrush"></div><div id="schedBody"><div class="loading"><span class="spinner"></span></div></div>';
     load();
   }
@@ -16,7 +18,9 @@
   // Экран графика ещё открыт: контейнер в документе, активен «График» и его разметка на месте
   function alive() { return !!el && state.view === 'schedule' && document.documentElement.contains(el) && !!$('#schedBody', el); }
 
-  function days() { var out = []; for (var i = 0; i < 7; i++) out.push(U.addDays(monday, i)); return out; }
+  function days() { return U.eachDay(period.from, period.to); }
+  // Больше недели — компактная сетка: узкие клетки, короткое время смен
+  function compact() { return Period.length(period) > 7; }
   function templates() { return state.settings.templatesList || []; }
 
   function load() {
@@ -25,8 +29,8 @@
     loading = true;
     clearTimeout(redrawTimer); // таблицу всё равно перерисует ответ
     drawHead();
-    Api.call('range', { from: monday, to: U.addDays(monday, 6) }).then(function (d) {
-      // Пока шёл запрос, перелистнули неделю или ушли с экрана — этот ответ уже не нужен
+    Api.call('range', { from: period.from, to: period.to }).then(function (d) {
+      // Пока шёл запрос, перелистнули период или ушли с экрана — этот ответ уже не нужен
       if (my !== seq || !alive()) return;
       shifts = d.shifts;
       d.staff.forEach(function (s) { Admin.upsert(state.staff, s); });
@@ -38,43 +42,49 @@
       loading = false; Ui.error(e);
     });
   }
+  function setPeriod(p) {
+    period = p;
+    Period.save(PERIOD_KEY, p);
+    load();
+  }
 
+  var FOCUS_ATTRS = ['data-pnav', 'data-pkind', 'data-copy-week', 'data-print', 'data-team-filter'];
   function drawHead() {
     var headEl = $('.page-head', el);
-    var label = Ui.rangeLabel(monday, U.addDays(monday, 6));
-    var thisWeek = U.mondayOf(state.today) === monday;
+    var isWeek = period.kind === 'week';
     // Шапка перерисовывается целиком: запомним, на какой кнопке был фокус, чтобы вернуть его на такую же
     var a = document.activeElement, focusAttr = null;
     if (a && a !== headEl && headEl.contains(a)) {
-      ['data-week', 'data-copy-week', 'data-print'].some(function (k) {
+      FOCUS_ATTRS.some(function (k) {
         if (!a.hasAttribute(k)) return false;
         focusAttr = '[' + k + (a.getAttribute(k) ? '="' + a.getAttribute(k) + '"' : '') + ']';
         return true;
       });
     }
-    headEl.outerHTML = Admin.head('График', thisWeek ? 'Текущая неделя' : (monday > state.today ? 'Будущая неделя' : 'Прошедшая неделя'),
-      '<div class="week-nav"><button class="btn btn--icon" type="button" data-week="-1" aria-label="Прошлая неделя">' + icon('left') + '</button><b>' + esc(label) + '</b><button class="btn btn--icon" type="button" data-week="1" aria-label="Следующая неделя">' + icon('right') + '</button></div>' +
-      (thisWeek ? '' : '<button class="btn btn--sm" type="button" data-week="0">Сегодня</button>') +
-      '<button class="btn btn--sm" type="button" data-copy-week>' + icon('copy') + 'Как на прошлой неделе</button>' +
+    // Выбранная команда — в подзаголовке: видно на экране и на печати
+    var sub = Period.status(period, state.today) + (isWeek ? '' : ' · ' + esc(Ui.rangeLabel(period.from, period.to)));
+    if (Admin.teamFilterName()) sub += ' · команда «' + esc(Admin.teamFilterName()) + '»';
+    headEl.outerHTML = Admin.head('График', sub,
+      Period.toolbar(period, { today: state.today }) +
+      Admin.teamSelect() +
+      // Копирование — недельное действие сервера, поэтому кнопка только в виде «Неделя»
+      (isWeek ? '<button class="btn btn--sm" type="button" data-copy-week>' + icon('copy') + 'Как на прошлой неделе</button>' : '') +
       '<button class="btn btn--sm btn--ghost" type="button" data-print>' + icon('print') + '<span class="sr-only">Печать</span></button>');
     bindHead();
     if (focusAttr) {
-      // «Сегодня» на текущей неделе пропадает — тогда фокус на первую доступную кнопку шапки
+      // «Сегодня» в текущем периоде пропадает — тогда фокус на первую доступную кнопку шапки
       var newHead = $('.page-head', el);
       var target = $(focusAttr, newHead) || $('.toolbar button:not([disabled])', newHead);
       if (target) target.focus();
     }
   }
   function bindHead() {
-    $$('[data-week]', el).forEach(function (b) {
-      b.addEventListener('click', function () {
-        var v = +b.getAttribute('data-week');
-        monday = v === 0 ? U.mondayOf(state.today) : U.addDays(monday, 7 * v);
-        load();
-      });
-    });
-    $('[data-copy-week]', el).addEventListener('click', copyWeek);
+    var headEl = $('.page-head', el);
+    Period.bind(headEl, { today: state.today, get: function () { return period; }, onChange: setPeriod });
+    var cw = $('[data-copy-week]', el);
+    if (cw) cw.addEventListener('click', copyWeek);
     $('[data-print]', el).addEventListener('click', function () { window.print(); });
+    Admin.bindTeamSelect(headEl, function () { drawHead(); if (!loading) drawTable(true); });
   }
 
   function drawBrush() {
@@ -120,9 +130,25 @@
   function cellShifts(staffId, date) {
     return shifts.filter(function (s) { return s.staffId === staffId && s.date === date; }).sort(function (a, b) { return a.start < b.start ? -1 : 1; });
   }
+  // Короткое время для узкой клетки: «09:00» → «9», «09:30» → «9:30»
+  function shortTime(t) { var h = +t.slice(0, 2), m = t.slice(3, 5); return h + (m === '00' ? '' : ':' + m); }
   function chip(s, staff) {
     var br = U.num(s.breakMin);
-    return '<button class="chip' + (s._pending ? ' is-pending' : '') + '" type="button" data-shift="' + esc(s.id) + '" style="--c:' + esc(staff.color) + '" title="' + esc((s.note ? s.note + ' · ' : '') + 'перерыв ' + (br ? br + ' мин' : 'нет')) + '"><span>' + esc(s.start + '–' + s.end) + '</span>' + (s.note ? '<small>' + icon('edit', 'ico--xs') + '</small>' : '') + '</button>';
+    var time = compact() ? shortTime(s.start) + '–' + shortTime(s.end) : s.start + '–' + s.end;
+    return '<button class="chip' + (s._pending ? ' is-pending' : '') + '" type="button" data-shift="' + esc(s.id) + '" style="--c:' + esc(staff.color) + '" title="' + esc(s.start + '–' + s.end + ' · ' + (s.note ? s.note + ' · ' : '') + 'перерыв ' + (br ? br + ' мин' : 'нет')) + '"><span>' + esc(time) + '</span>' + (s.note ? '<small>' + icon('edit', 'ico--xs') + '</small>' : '') + '</button>';
+  }
+
+  // Начисление по графику за период — тем же расчётом, что и ведомость, но часы и смены берутся из графика
+  // (все дни периода считаются наступившими). Премий, штрафов и выплат здесь нет
+  var FAR_FUTURE = Date.UTC(2100, 0, 1);
+  function planPay(s) {
+    var st = Object.assign({}, state.settings, { hoursSource: 'plan' });
+    return SmenaCore.payrollRow(s, period.from, period.to, shifts, [], [], st, FAR_FUTURE).base;
+  }
+  function totalTitle() {
+    if (period.kind === 'week') return 'За неделю';
+    if (period.kind === 'month') return 'За месяц';
+    return 'За период';
   }
 
   // focusFrom — элемент таблицы, на который вернуть фокус после перерисовки (например, клетка, из которой открыли редактор)
@@ -136,34 +162,72 @@
     // Мышью клетка тоже получает фокус: прокручиваем к ней только при клавиатурном фокусе, иначе отложенная
     // перерисовка после мазка кистью дёргала бы страницу назад, если её уже пролистали
     var focusKey = focusCell ? { staff: focusCell.getAttribute('data-staff'), date: focusCell.getAttribute('data-date'), shift: focusChip ? focusChip.getAttribute('data-shift') : '', scroll: a === focusFrom || keyboardFocus(a) } : null;
+    // Тихая перерисовка (после правки) не сбрасывает прокрутку широкой сетки
+    var oldSheet = $('.sheet', body), keepScroll = oldSheet && !animate ? { left: oldSheet.scrollLeft, top: oldSheet.scrollTop } : null;
     var staff = Admin.activeStaff();
     if (!staff.length) {
       body.innerHTML = '<div class="card"><div class="empty"><b>Сначала добавьте сотрудников</b><a class="btn btn--primary" style="margin-top:12px" href="#/staff" data-nav="staff">' + icon('plus') + 'Сотрудники</a></div></div>';
       return;
     }
-    var ds = days(), tzv = Admin.tz();
-    var html = '<div class="sheet"><table class="grid-table sched' + (brush !== null ? ' is-brush' : '') + '"><thead><tr><th class="col-name" scope="col">Сотрудник</th>' +
+    staff = staff.filter(Admin.inTeam);
+    if (!staff.length) {
+      body.innerHTML = '<div class="card"><div class="empty"><b>В команде «' + esc(Admin.teamFilterName()) + '» пока никого</b>Выберите другую команду или добавьте людей в разделе «Сотрудники».</div></div>';
+      return;
+    }
+    // Есть команды и выбраны «Все» — строки идут группами по командам с заголовком группы
+    var groups = Admin.teams().length && !Admin.teamFilter() ? Admin.groupByTeam(staff) : [{ team: false, staff: staff }];
+    var ds = days(), tzv = Admin.tz(), small = compact(), cur = Admin.cur();
+    var weekend = function (d) { return U.dayIndex(d) > 4; };
+    var html = '<div class="sheet"><table class="grid-table sched' + (small ? ' sched--compact' : '') + (brush !== null ? ' is-brush' : '') + '"><thead><tr><th class="col-name" scope="col">Сотрудник</th>' +
       ds.map(function (d, i) {
-        var cls = (d === state.today ? 'is-today ' : '') + (i > 4 ? 'is-weekend' : '');
-        return '<th scope="col" class="' + cls + '"><div class="dayhead"><span>' + esc(Ui.dow(d)) + '</span><b>' + (+d.slice(8)) + ' ' + esc(Ui.dayMon(d).split(' ')[1] || '') + '</b></div></th>';
-      }).join('') + '<th class="col-total" scope="col">За неделю</th></tr></thead><tbody>';
+        var cls = (d === state.today ? 'is-today ' : '') + (weekend(d) ? 'is-weekend' : '');
+        var mon = esc(Ui.dayMon(d).split(' ')[1] || '');
+        // В узкой сетке месяц подписываем только у первого столбца и у 1-го числа
+        var dayB = small ? (+d.slice(8)) + (i === 0 || d.slice(8) === '01' ? ' <small>' + mon + '</small>' : '') : (+d.slice(8)) + ' ' + mon;
+        return '<th scope="col" class="' + cls + '"><div class="dayhead"><span>' + esc(Ui.dow(d)) + '</span><b>' + dayB + '</b></div></th>';
+      }).join('') + '<th class="col-total" scope="col">' + totalTitle() + '</th></tr></thead>';
     var dayTotals = ds.map(function () { return { people: 0, hours: 0 }; });
-    staff.forEach(function (s) {
-      var weekHours = 0, weekShifts = 0;
+    var allPay = 0;
+    groups.forEach(function (g) {
+    html += '<tbody>';
+    if (g.team !== false) {
+      // Подпись в span со sticky: при прокрутке широкой таблицы вбок название группы остаётся на виду
+      html += '<tr class="sched-group"><th colspan="' + (ds.length + 2) + '" scope="rowgroup"><span class="sched-group__label">' +
+        (g.team ? '<i class="team-dot" style="--c:' + esc(g.team.color) + '" aria-hidden="true"></i>' + esc(g.team.name) : 'Без команды') +
+        ' <small>' + g.staff.length + ' чел</small></span></th></tr>';
+    }
+    g.staff.forEach(function (s) {
+      var sumHours = 0, sumShifts = 0;
       html += '<tr><th class="col-name" scope="row">' + Admin.who(s) + '</th>';
       ds.forEach(function (d, i) {
         var list = cellShifts(s.id, d);
         if (list.length) { dayTotals[i].people++; }
-        list.forEach(function (x) { var h = U.shiftHours(x, tzv); weekHours += h; weekShifts++; dayTotals[i].hours += h; });
-        var cls = (d === state.today ? 'is-today ' : '') + (i > 4 ? 'is-weekend' : '');
+        list.forEach(function (x) { var h = U.shiftHours(x, tzv); sumHours += h; sumShifts++; dayTotals[i].hours += h; });
+        var cls = (d === state.today ? 'is-today ' : '') + (weekend(d) ? 'is-weekend' : '');
         html += '<td class="cell ' + cls + '" data-staff="' + esc(s.id) + '" data-date="' + d + '" tabindex="0" aria-label="' + esc(cellLabel(s, d, list)) + '" aria-describedby="brushHint"><div class="cell__stack">' + list.map(function (x) { return chip(x, s); }).join('') + '</div><span class="cell__add" aria-hidden="true">' + icon('plus') + '</span></td>';
       });
-      html += '<td class="col-total"><b>' + Ui.numRu(weekHours, 1) + ' ч</b><div class="muted" style="font-size:12px">' + weekShifts + ' ' + Ui.plural(weekShifts, 'смена', 'смены', 'смен') + '</div></td></tr>';
+      var pay = U.num(s.rate) > 0 ? planPay(s) : 0;
+      allPay += pay;
+      html += '<td class="col-total"><b>' + Ui.numRu(sumHours, 1) + ' ч</b><div class="muted" style="font-size:12px">' + sumShifts + ' ' + Ui.plural(sumShifts, 'смена', 'смены', 'смен') + '</div>' +
+        (pay ? '<div class="plan-pay" title="Начисление по графику">' + Ui.money(pay, cur) + '</div>' : '') + '</td></tr>';
+    });
+    html += '</tbody>';
     });
     var allHours = dayTotals.reduce(function (a, b) { return a + b.hours; }, 0);
-    html += '</tbody><tfoot><tr><td class="col-name">Итого по дням</td>' + dayTotals.map(function (t) { return '<td>' + t.people + ' чел · ' + Ui.numRu(t.hours, 1) + ' ч</td>'; }).join('') + '<td class="col-total"><b>' + Ui.numRu(allHours, 1) + ' ч</b></td></tr></tfoot></table></div>';
+    html += '<tfoot><tr><td class="col-name">Итого по дням</td>' + dayTotals.map(function (t) {
+      return small ? '<td>' + t.people + ' чел<br>' + Ui.numRu(t.hours, 1) + ' ч</td>' : '<td>' + t.people + ' чел · ' + Ui.numRu(t.hours, 1) + ' ч</td>';
+    }).join('') + '<td class="col-total"><b>' + Ui.numRu(allHours, 1) + ' ч</b>' + (allPay ? '<div class="plan-pay">' + Ui.money(allPay, cur) + '</div>' : '') + '</td></tr></tfoot></table></div>' +
+      '<div class="sched-note"><p class="muted">Сумма в итогах — начисление по графику за ' + esc(Ui.rangeLabel(period.from, period.to)) + ': почасовым — по часам смен, посменным — по дням со сменой, окладу — за дни периода. Без премий и штрафов. Фактическая зарплата — по отметкам, в ведомости.</p>' +
+      '<button class="btn btn--sm no-print" type="button" data-pay-link>' + icon('wallet') + 'Ведомость за эти дни</button></div>';
     body.innerHTML = html;
     bindTable();
+    var sheet = $('.sheet', body);
+    if (keepScroll) { sheet.scrollLeft = keepScroll.left; sheet.scrollTop = keepScroll.top; }
+    else if (small) {
+      // Длинный период: сразу показываем сегодняшний столбец (перед ним — пара прошедших дней)
+      var th = $('thead th.is-today', body), nameTh = $('thead .col-name', body);
+      if (th && nameTh) sheet.scrollLeft = Math.max(0, th.offsetLeft - nameTh.offsetWidth - th.offsetWidth * 2);
+    }
     if (focusKey) {
       var back = (focusKey.shift && $('[data-shift="' + focusKey.shift + '"]', body)) || $('td.cell[data-staff="' + focusKey.staff + '"][data-date="' + focusKey.date + '"]', body);
       if (back) back.focus({ preventScroll: !focusKey.scroll });
@@ -171,11 +235,19 @@
     if (animate) Ui.animIn($$('.sched tbody tr', body), { y: 10, stagger: .035, duration: .5 });
   }
 
+  // «Ведомость за эти дни»: «Зарплата» откроется на том же периоде
+  function openPayroll() {
+    Admin.state.payrollPeriod = { kind: period.kind, from: period.from, to: period.to };
+    Admin.go('payroll');
+  }
+
   // Фокус пришёл с клавиатуры (:focus-visible). Старые браузеры без этого селектора — считаем, что да
   function keyboardFocus(x) { try { return x.matches(':focus-visible'); } catch (e) { return true; } }
 
   /* ---------- Клики и кисть ---------- */
   function bindTable() {
+    var link = $('[data-pay-link]', el);
+    if (link) link.addEventListener('click', openPayroll);
     var table = $('.sched', el);
     table.addEventListener('click', function (e) {
       if (brush !== null) return;
@@ -319,13 +391,45 @@
     });
   }
 
+  /* ---------- Выбор дней месяца в новой смене ---------- */
+  // Календарь месяца, в котором открыта клетка: отдельные дни кликом, диапазон «с … по …», быстрые кнопки
+  function dayPicker(date) {
+    var b = U.monthBounds(date.slice(0, 7)), first = U.mondayOf(b.from), gap = U.diffDays(first, b.from);
+    var cal = '';
+    for (var i = 0; i < 7; i++) cal += '<span class="mcal__dow' + (i > 4 ? ' is-weekend' : '') + '" aria-hidden="true">' + esc(Ui.dow(U.addDays(first, i))) + '</span>';
+    for (i = 0; i < gap; i++) cal += '<span aria-hidden="true"></span>';
+    U.eachDay(b.from, b.to).forEach(function (d) {
+      cal += '<button type="button" class="mcal__day' + (U.dayIndex(d) > 4 ? ' is-weekend' : '') + (d === state.today ? ' is-today' : '') + '" data-day="' + d + '" aria-pressed="' + (d === date) + '" aria-label="' + esc(Ui.dayMon(d) + ', ' + Ui.dow(d)) + '">' + (+d.slice(8)) + '<i class="mcal__dot" aria-hidden="true"></i></button>';
+    });
+    return '<fieldset class="mpick" id="repeatDays"><legend class="mpick__title">Дни · ' + esc(Period.label(Period.make('month', date))) + '</legend>' +
+      '<div class="seg mpick__quick" role="group" aria-label="Быстрый выбор дней">' +
+        '<button type="button" data-quick="all">Весь месяц</button><button type="button" data-quick="work">Будни</button><button type="button" data-quick="off">Выходные</button><button type="button" data-quick="none">Снять</button></div>' +
+      '<div class="mpick__range"><label class="field"><span>С</span><input class="input" type="date" name="rfrom" value="' + date + '" min="' + b.from + '" max="' + b.to + '"></label>' +
+        '<label class="field"><span>По</span><input class="input" type="date" name="rto" value="' + b.to + '" min="' + b.from + '" max="' + b.to + '"></label>' +
+        '<button class="btn btn--sm" type="button" data-range>Отметить</button></div>' +
+      '<div class="mcal" role="group" aria-label="Дни месяца">' + cal + '</div>' +
+      '<p class="muted mpick__info" id="repeatInfo" aria-live="polite"></p></fieldset>';
+  }
+
+  // Запуск задач не больше limit одновременно: месяц смен не уходит на сервер разом тридцатью запросами
+  function eachLimited(items, limit, fn) {
+    var next = 0, results = [];
+    var worker = function () {
+      if (next >= items.length) return Promise.resolve();
+      var k = next++;
+      return fn(items[k]).then(function (r) { results[k] = r; return worker(); });
+    };
+    var pool = [];
+    for (var i = 0; i < Math.min(limit, items.length); i++) pool.push(worker());
+    return Promise.all(pool).then(function () { return results; });
+  }
+
   /* ---------- Редактор смены ---------- */
   function editor(shift, preset) {
     var isNew = !shift;
     var tpl = templates();
     var s = shift || { staffId: preset.staffId, date: preset.date, start: tpl[0] ? tpl[0].start : '09:00', end: tpl[0] ? tpl[0].end : '18:00', breakMin: tpl[0] ? tpl[0].breakMin : 60, note: '' };
     var person = Admin.staffById(s.staffId);
-    var ds = days();
     // Открыли из таблицы (клетка или смена) — после сохранения вернём фокус на такую же в перерисованной таблице.
     // Элемент ищем заново: пока окно открыто, таблица могла перерисоваться
     var opener = document.activeElement;
@@ -343,7 +447,7 @@
         '<label class="field"><span>Конец</span><input class="input" type="time" name="end" value="' + esc(s.end) + '" required></label>' +
         '<label class="field"><span>Перерыв</span><select class="input select" name="breakMin">' + [0, 15, 30, 45, 60, 90, 120].map(function (v) { return '<option value="' + v + '"' + (v === U.num(s.breakMin) ? ' selected' : '') + '>' + (v ? v + ' мин' : 'нет') + '</option>'; }).join('') + '</select></label></div>' +
         '<p class="muted" id="shiftLen" style="font-size:13px;margin-top:-6px"></p>' +
-        (isNew ? '<div class="field"><span>Те же часы ещё и в эти дни</span><div class="seg" role="group" aria-label="Дни недели" id="repeatDays">' + ds.map(function (d) { return '<button type="button" data-day="' + d + '" aria-pressed="' + (d === s.date) + '">' + esc(Ui.dow(d)) + '</button>'; }).join('') + '</div></div>' : '') +
+        (isNew ? dayPicker(s.date) : '') +
         '<label class="field"><span>Заметка</span><input class="input" name="note" maxlength="200" value="' + esc(s.note || '') + '" placeholder="Например: подмена за Нурлана"></label>' +
         '<p class="login__error" id="shiftErr" role="alert" style="text-align:left"></p></form>',
       foot: (isNew ? '' : '<button class="btn btn--danger" type="button" data-del>' + icon('trash') + 'Удалить</button>') + '<span class="spacer"></span><button class="btn btn--ghost" type="button" data-close>Отмена</button><button class="btn btn--primary" type="submit" form="shiftForm" id="shiftSave">Сохранить</button>'
@@ -365,46 +469,115 @@
         updateLen();
       });
     });
-    var rep = m.el.querySelector('#repeatDays');
-    if (rep) rep.addEventListener('click', function (e) {
-      var b = e.target.closest('[data-day]'); if (!b) return;
-      b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true'));
-    });
+    var rep = m.el.querySelector('#repeatDays'), saveBtn = m.el.querySelector('#shiftSave');
+    // Смены этого сотрудника в месяце календаря: по ним точки «уже есть смена» и пропуск дублей при сохранении.
+    // Месяц шире загруженного периода (например, открыта неделя) — догружаем его одним запросом
+    var monthB = U.monthBounds(s.date.slice(0, 7)), extra = [];
+    var known = function (d) {
+      var seen = {}, out = [];
+      shifts.concat(extra).forEach(function (x) { if (x.staffId === s.staffId && x.date === d && !x._pending && !seen[x.id]) { seen[x.id] = 1; out.push(x); } });
+      return out;
+    };
+    var pickedDays = function () { return rep ? $$('[data-day][aria-pressed="true"]', rep).map(function (b) { return b.getAttribute('data-day'); }) : [s.date]; };
+    var syncPicker = function () {
+      if (!rep) return;
+      $$('[data-day]', rep).forEach(function (b) {
+        var has = known(b.getAttribute('data-day')).length > 0;
+        b.classList.toggle('has-shift', has);
+        b.setAttribute('aria-label', Ui.dayMon(b.getAttribute('data-day')) + ', ' + Ui.dow(b.getAttribute('data-day')) + (has ? ', уже есть смена' : ''));
+      });
+      var n = pickedDays().length;
+      $('#repeatInfo', m.el).textContent = (n ? 'Выбрано: ' + n + ' ' + Ui.plural(n, 'день', 'дня', 'дней') : 'Дни не выбраны') + '. Точка — у сотрудника уже есть смена в этот день.';
+      saveBtn.textContent = n > 1 ? 'Добавить ' + n + ' ' + Ui.plural(n, 'смену', 'смены', 'смен') : 'Сохранить';
+    };
+    var ready = Promise.resolve();
+    if (rep) {
+      if (monthB.from < period.from || monthB.to > period.to) {
+        ready = Api.call('range', { from: monthB.from, to: monthB.to }).then(function (d) {
+          extra = d.shifts.filter(function (x) { return x.staffId === s.staffId; });
+          if (m.el.isConnected) syncPicker();
+        }, function () { /* не догрузилось — дубли отсеем по тому, что уже видно */ });
+      }
+      var setDays = function (test) { $$('[data-day]', rep).forEach(function (b) { b.setAttribute('aria-pressed', String(!!test(b.getAttribute('data-day'), b.getAttribute('aria-pressed') === 'true'))); }); };
+      var applyRange = function () {
+        var a = form.rfrom.value, z = form.rto.value;
+        if (!U.isDate(a) || !U.isDate(z)) { $('#shiftErr', m.el).textContent = 'Укажите обе даты диапазона'; return; }
+        if (a > z) { var t = a; a = z; z = t; }
+        if (a < monthB.from) a = monthB.from;
+        if (z > monthB.to) z = monthB.to;
+        $('#shiftErr', m.el).textContent = '';
+        setDays(function (d, on) { return on || (d >= a && d <= z); });
+        syncPicker();
+      };
+      rep.addEventListener('click', function (e) {
+        var q = e.target.closest('[data-quick]');
+        if (q) {
+          var kind = q.getAttribute('data-quick');
+          setDays(function (d) {
+            var wk = U.dayIndex(d) > 4;
+            return kind === 'all' || (kind === 'work' && !wk) || (kind === 'off' && wk);
+          });
+          syncPicker();
+          return;
+        }
+        if (e.target.closest('[data-range]')) { applyRange(); return; }
+        var b = e.target.closest('[data-day]'); if (!b) return;
+        b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true'));
+        syncPicker();
+      });
+      // Enter в полях диапазона отмечает дни, а не сохраняет смену
+      [form.rfrom, form.rto].forEach(function (inp) {
+        inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); applyRange(); } });
+      });
+      syncPicker();
+    }
     form.addEventListener('submit', function (e) {
       e.preventDefault();
       var base = { staffId: s.staffId, start: form.start.value, end: form.end.value, breakMin: +form.breakMin.value, note: form.note.value };
       if (!U.isTime(base.start) || !U.isTime(base.end)) { m.el.querySelector('#shiftErr').textContent = 'Укажите начало и конец'; return; }
-      var p;
+      var p, skipped = 0;
       if (isNew) {
-        var dates = rep ? $$('[data-day][aria-pressed="true"]', rep).map(function (b) { return b.getAttribute('data-day'); }) : [s.date];
-        if (!dates.length) { m.el.querySelector('#shiftErr').textContent = 'Выберите хотя бы один день'; return; }
-        // Каждый день сохраняем отдельно и ждём все ответы. Сохранённый день сразу кладём в график и снимаем
-        // с него отметку — если часть запросов упала, повторное «Сохранить» отправит только оставшиеся дни, без дублей
-        p = Promise.all(dates.map(function (d) {
-          return Api.call('saveShift', { shift: Object.assign({ date: d }, base) }).then(function (r) {
-            Admin.upsert(shifts, r.shift);
-            var b = rep && rep.querySelector('[data-day="' + d + '"]');
-            if (b) b.setAttribute('aria-pressed', 'false');
-            return null;
-          }, function (err) { return err; });
-        })).then(function (errs) {
-          var failed = errs.filter(Boolean);
-          if (!failed.length) return dates.length;
-          var done = dates.length - failed.length;
-          if (done) {
-            drawTable(false);
-            var why = String(failed[0].message || failed[0]).replace(/[.\s]*$/, '.');
-            throw new Error('Сохранено дней: ' + done + ' из ' + dates.length + '. Остальные не сохранились: ' + why + ' Нажмите «Сохранить» ещё раз — отмечены только несохранённые дни.');
-          }
-          throw failed[0];
+        var picked = pickedDays();
+        if (!picked.length) { m.el.querySelector('#shiftErr').textContent = 'Выберите хотя бы один день'; return; }
+        p = ready.then(function () {
+          // Дни, где у сотрудника уже стоит смена с теми же часами, пропускаем — как кисть, без дублей
+          var dates = picked.filter(function (d) { return !known(d).some(function (x) { return x.start === base.start && x.end === base.end; }); });
+          skipped = picked.length - dates.length;
+          if (!dates.length) throw new Error(picked.length > 1 ? 'Во все выбранные дни такая смена уже есть' : 'В этот день такая смена уже есть');
+          // Каждый день сохраняем отдельно (не больше 4 запросов разом) и ждём все ответы. Сохранённый день сразу кладём
+          // в график и снимаем с него отметку — если часть запросов упала, повторное «Сохранить» отправит только оставшиеся дни
+          return eachLimited(dates, 4, function (d) {
+            return Api.call('saveShift', { shift: Object.assign({ date: d }, base) }).then(function (r) {
+              Admin.upsert(shifts, r.shift);
+              var b = rep && rep.querySelector('[data-day="' + d + '"]');
+              if (b) b.setAttribute('aria-pressed', 'false');
+              return null;
+            }, function (err) { return err; });
+          }).then(function (errs) {
+            var failed = errs.filter(Boolean);
+            if (!failed.length) return dates.length;
+            var done = dates.length - failed.length;
+            if (done) {
+              drawTable(false);
+              var why = String(failed[0].message || failed[0]).replace(/[.\s]*$/, '.');
+              throw new Error('Сохранено дней: ' + done + ' из ' + dates.length + '. Остальные не сохранились: ' + why + ' Нажмите «Сохранить» ещё раз — отмечены только несохранённые дни.');
+            }
+            throw failed[0];
+          });
         });
       } else {
         p = Api.call('saveShift', { shift: Object.assign({ id: s.id, date: s.date }, base) }).then(function (r) { Admin.upsert(shifts, r.shift); return 1; });
       }
-      Ui.busy(m.el.querySelector('#shiftSave'), p).then(function (n) {
+      Ui.busy(saveBtn, p).then(function (n) {
         m.close(); drawTable(false, focusBack());
-        Ui.toast(isNew ? (n > 1 ? 'Добавлено смен: ' + n : 'Смена добавлена') : 'Смена сохранена');
-      }).catch(function (x) { m.el.querySelector('#shiftErr').textContent = x.message; });
+        var msg = isNew ? (n > 1 ? 'Добавлено смен: ' + n : 'Смена добавлена') : 'Смена сохранена';
+        if (skipped) msg += ' · пропущено дней с такой же сменой: ' + skipped;
+        Ui.toast(msg);
+      }).catch(function (x) {
+        m.el.querySelector('#shiftErr').textContent = x.message;
+        // Кнопка уже вернула прежнюю надпись — обновляем число оставшихся дней и точки сохранённых
+        syncPicker();
+      });
     });
     var del = m.el.querySelector('[data-del]');
     if (del) del.addEventListener('click', function () {
@@ -417,17 +590,23 @@
 
   /* ---------- Копия прошлой недели ---------- */
   function copyWeek() {
-    var prev = U.addDays(monday, -7);
-    var hasShifts = shifts.some(function (s) { return s.date >= monday && s.date <= U.addDays(monday, 6); });
+    if (period.kind !== 'week') return;
+    var monday = period.from, prev = U.addDays(monday, -7);
+    // Выбрана команда — копируем и заменяем смены только её людей (в том числе ушедших в архив: их смены тоже её)
+    var team = Admin.teamFilterName();
+    var ids = team ? Admin.state.staff.filter(Admin.inTeam).map(function (s) { return s.id; }) : null;
+    var hasShifts = shifts.some(function (s) { return s.date >= monday && s.date <= U.addDays(monday, 6) && (!ids || ids.indexOf(s.staffId) >= 0); });
     Ui.confirm({
       title: 'Как на прошлой неделе?',
-      text: 'Скопируем смены с ' + Ui.rangeLabel(prev, U.addDays(prev, 6)) + ' на ' + Ui.rangeLabel(monday, U.addDays(monday, 6)) + '.',
-      body: hasShifts ? '<label class="switch"><span><b style="font-weight:600;font-size:14px">Заменить смены этой недели</b><br><small class="muted">Иначе добавим только недостающие</small></span><input type="checkbox" id="copyReplace"><span class="switch__track" aria-hidden="true"></span></label>' : '',
+      text: 'Скопируем смены с ' + Ui.rangeLabel(prev, U.addDays(prev, 6)) + ' на ' + Ui.rangeLabel(monday, U.addDays(monday, 6)) + (team ? ' — только команда «' + team + '».' : '.'),
+      body: hasShifts ? '<label class="switch"><span><b style="font-weight:600;font-size:14px">Заменить смены этой недели' + (team ? ' у команды' : '') + '</b><br><small class="muted">Иначе добавим только недостающие</small></span><input type="checkbox" id="copyReplace"><span class="switch__track" aria-hidden="true"></span></label>' : '',
       ok: 'Скопировать',
       collect: function (box) { var c = box.querySelector('#copyReplace'); return { replace: !!(c && c.checked) }; }
     }).then(function (res) {
       if (!res) return;
-      Api.call('copyWeek', { from: prev, to: monday, replace: res.replace }).then(function (d) {
+      var req = { from: prev, to: monday, replace: res.replace };
+      if (ids) req.staffIds = ids;
+      Api.call('copyWeek', req).then(function (d) {
         Ui.toast(d.shifts.length ? 'Скопировано смен: ' + d.shifts.length : 'Всё уже было на месте');
         load();
       }).catch(Ui.error);

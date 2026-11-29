@@ -8,55 +8,76 @@
   function render(container, st) {
     el = container; state = st;
     var pp = state.settings.payPeriod;
-    if (!period || period.mode !== pp) { period = U.periodOf(state.today, pp); period.mode = pp; }
+    // «Ведомость за эти дни» из графика — открываемся на его периоде
+    var handed = state.payrollPeriod;
+    delete state.payrollPeriod;
+    if (Period.valid(handed)) { period = { kind: handed.kind, from: handed.from, to: handed.to, chosen: true }; openRow = null; }
+    // Пока период не выбирали руками, он следует настройке «Выплаты» (раз в месяц / 2 раза в месяц)
+    if (!period || (!period.chosen && period.pp !== pp)) { period = Period.payDefault(state.today, pp); period.pp = pp; }
     el.innerHTML = '<div id="payHead"></div><div class="print-only" id="payPrintHead"></div><div id="payBody"><div class="loading"><span class="spinner"></span></div></div>';
     drawHead();
     load();
   }
 
-  function shiftPeriod(dir) {
-    var pp = state.settings.payPeriod;
-    var p = dir < 0 ? U.periodOf(U.addDays(period.from, -1), pp) : U.periodOf(U.addDays(period.to, 1), pp);
-    p.mode = pp;
-    period = p;
+  function setPeriod(p) {
+    period = { kind: p.kind, from: p.from, to: p.to, chosen: true };
+    openRow = null; drawHead(); load();
   }
   function leave() { seq++; }
   // Данные в памяти относятся к периоду, который сейчас на экране
   function dataFits() { return !!data && data.from === period.from && data.to === period.to; }
 
-  // Шапка перерисовывается целиком — запоминаем, какая её кнопка была в фокусе, и возвращаем фокус после перерисовки
+  // Шапка перерисовывается целиком — запоминаем, какая её кнопка периода была в фокусе, и возвращаем фокус после перерисовки
   function headFocus() {
     var a = document.activeElement;
-    if (!a || !a.hasAttribute || !el.contains(a) || !a.hasAttribute('data-p')) return null;
-    return a.getAttribute('data-p');
+    if (!a || !a.hasAttribute || !el.contains(a)) return null;
+    if (a.hasAttribute('data-pnav')) return '[data-pnav="' + a.getAttribute('data-pnav') + '"]';
+    if (a.hasAttribute('data-pkind')) return '[data-pkind="' + a.getAttribute('data-pkind') + '"]';
+    return null;
   }
-  function restoreFocus(dir) {
-    if (!dir) return;
-    var b = $('#payHead [data-p="' + dir + '"]', el);
-    // «Следующий период» стал недоступен — фокус на соседнюю кнопку
-    if (b && b.disabled) b = b.parentNode.querySelector('button:not([disabled])');
+  function restoreFocus(sel) {
+    if (!sel) return;
+    var b = $('#payHead ' + sel, el);
+    // «Следующий период» стал недоступен или «Сегодня» пропало — фокус на соседнюю кнопку
+    if (!b || b.disabled) b = $('#payHead .week-nav button:not([disabled])', el);
     if (b) b.focus();
   }
 
   function drawHead() {
     var isCurrent = state.today >= period.from && state.today <= period.to, focused = headFocus();
     $('#payHead', el).innerHTML = Admin.head('Зарплата', 'Ведомость за ' + esc(Ui.rangeLabel(period.from, period.to)) + (isCurrent ? ' · период идёт, суммы растут' : ''),
-      '<div class="week-nav"><button class="btn btn--icon" type="button" data-p="-1" aria-label="Прошлый период">' + icon('left') + '</button><b>' + esc(Ui.rangeLabel(period.from, period.to)) + '</b><button class="btn btn--icon" type="button" data-p="1" aria-label="Следующий период"' + (period.to >= state.today ? ' disabled' : '') + '>' + icon('right') + '</button></div>' +
+      Period.toolbar(period, { today: state.today, noFuture: true }) +
+      Admin.teamSelect() +
       '<button class="btn btn--sm" type="button" data-csv>' + icon('download') + 'Excel</button>' +
       '<button class="btn btn--sm" type="button" data-print>' + icon('print') + 'Печать</button>' +
       // «Лист в Google» — только когда устройство работает с Google-таблицей; в облаке и демо его нет
-      (state.canExport && Api.mode() === 'google' ? '<button class="btn btn--sm" type="button" data-sheet>' + icon('sheet') + 'Лист в Google</button>' : ''));
-    $('#payPrintHead', el).innerHTML = '<h2>' + esc(state.settings.businessName) + ' — ведомость</h2><p>' + esc(Ui.rangeLabel(period.from, period.to)) + '</p>';
-    $$('[data-p]', el).forEach(function (b) { b.addEventListener('click', function () { shiftPeriod(+b.getAttribute('data-p')); openRow = null; drawHead(); load(); }); });
+      (state.canExport && Api.mode() === 'google' ? '<button class="btn btn--sm" type="button" data-sheet>' + icon('sheet') + '<span data-sheet-label>Лист в Google</span></button>' : ''));
+    printHead();
+    // Смена команды не перерисовывает шапку — фокус остаётся на списке
+    Admin.bindTeamSelect($('#payHead', el), function () { printHead(); sheetLabel(); if (data) draw(true); });
+    Period.bind($('#payHead', el), { today: state.today, get: function () { return period; }, onChange: setPeriod });
     $('[data-csv]', el).addEventListener('click', csv);
     $('[data-print]', el).addEventListener('click', function () { window.print(); });
     var sh = $('[data-sheet]', el);
+    sheetLabel();
     if (sh) sh.addEventListener('click', function () {
-      Ui.busy(sh, Api.call('exportSheet', { from: period.from, to: period.to }), 'Готовим лист…').then(function (d) {
+      // Выбрана команда — лист только по ней, её название — в имени листа
+      var req = { from: period.from, to: period.to };
+      if (Admin.teamFilter()) { req.staffIds = Admin.state.staff.filter(Admin.inTeam).map(function (s) { return s.id; }); req.label = Admin.teamFilterName(); }
+      Ui.busy(sh, Api.call('exportSheet', req), 'Готовим лист…').then(function (d) {
         Ui.modal({ title: 'Лист готов', sub: 'В вашей Google-таблице появился лист «' + esc(d.sheetName) + '».', body: '', foot: (d.url ? '<a class="btn btn--primary" href="' + esc(d.url) + '" target="_blank" rel="noopener">' + icon('sheet') + 'Открыть таблицу</a>' : '') + '<button class="btn" type="button" data-close>Закрыть</button>' });
       }).catch(Ui.error);
     });
     restoreFocus(focused);
+  }
+
+  // Заголовок для печати: компания, период и выбранная команда
+  function printHead() {
+    $('#payPrintHead', el).innerHTML = '<h2>' + esc(state.settings.businessName) + ' — ведомость</h2><p>' + esc(Ui.rangeLabel(period.from, period.to)) + (Admin.teamFilterName() ? ' · команда «' + esc(Admin.teamFilterName()) + '»' : '') + '</p>';
+  }
+  function sheetLabel() {
+    var l = $('[data-sheet-label]', el);
+    if (l) l.textContent = Admin.teamFilterName() ? 'Лист в Google: ' + Admin.teamFilterName() : 'Лист в Google';
   }
 
   // quiet — пересчёт после правки в окне поверх ведомости: без анимации, фокус остаётся на той же кнопке
@@ -77,23 +98,33 @@
     return (isLink ? '.shifts-link' : 'button:not(.shifts-link)') + '[data-days="' + v + '"]';
   }
 
+  // Строки и итоги с учётом фильтра по команде (итоги считаем так же, как ядро)
+  function view() {
+    if (!Admin.teamFilter()) return { rows: data.rows, totals: data.totals };
+    var rows = data.rows.filter(function (r) { return Admin.inTeam(r.staffId); });
+    var t = { base: 0, bonus: 0, fine: 0, advance: 0, payout: 0, total: 0, paid: 0, due: 0, hours: 0, shifts: 0 };
+    rows.forEach(function (r) { Object.keys(t).forEach(function (k) { t[k] += r[k]; }); });
+    t.hours = Math.round(t.hours * 100) / 100;
+    return { rows: rows, totals: t };
+  }
+
   function draw(animate) {
     var body = $('#payBody', el), cur = Admin.cur();
     if (!body) return; // пока ждали ответ, перешли на другой экран
     // Ведомость перерисовывается целиком: кнопку «смен» с фокусом найдём заново после перерисовки
     var a = document.activeElement, keepFocus = a && a.hasAttribute && body.contains(a) && a.hasAttribute('data-days') ? daysSel(a.getAttribute('data-days'), a.classList.contains('shifts-link')) : '';
     if (!data) { body.innerHTML = '<div class="loading"><span class="spinner"></span></div>'; return; }
-    var t = data.totals;
+    var v = view(), t = v.totals;
     var html = '<div class="sum-cards">' +
       '<div class="card kpi"><span>' + icon('wallet') + 'Начислено</span><b id="sumTotal">' + Ui.money(t.total) + '</b><small>за ' + Ui.numRu(t.hours, 1) + ' ч и ' + t.shifts + ' ' + Ui.plural(t.shifts, 'смену', 'смены', 'смен') + '</small></div>' +
       '<div class="card kpi"><span>' + icon('check') + 'Уже выдано</span><b id="sumPaid">' + Ui.money(t.paid) + '</b><small>авансы ' + Ui.money(t.advance) + ' · выплаты ' + Ui.money(t.payout) + '</small></div>' +
       '<div class="card kpi kpi--accent"><span>' + icon('clock') + 'К выплате</span><b id="sumDue">' + Ui.money(t.due) + '</b><small>' + esc(cur) + '</small></div></div>';
-    if (!data.rows.length) {
-      body.innerHTML = html + '<div class="card"><div class="empty"><b>За период начислений нет</b>Добавьте сотрудников и отметки — ведомость посчитается сама.</div></div>';
+    if (!v.rows.length) {
+      body.innerHTML = html + '<div class="card"><div class="empty"><b>' + (Admin.teamFilter() ? 'В команде «' + esc(Admin.teamFilterName()) + '» начислений нет' : 'За период начислений нет') + '</b>Добавьте сотрудников и отметки — ведомость посчитается сама.</div></div>';
       return;
     }
     html += '<div class="table-wrap"><table class="table"><thead><tr><th>Сотрудник</th><th>Ставка</th><th class="r">Смен</th><th class="r">Часов</th><th class="r">Начислено</th><th class="r">Премии</th><th class="r">Штрафы</th><th class="r">Выдано</th><th class="r">К выплате</th><th class="no-print"></th></tr></thead><tbody>';
-    data.rows.forEach(function (r) {
+    v.rows.forEach(function (r) {
       var s = Admin.staffById(r.staffId) || { name: r.name, color: r.color, position: r.position };
       var dueCls = r.due < 0 ? ' due--neg' : r.due === 0 ? ' due--zero' : '';
       var warn = (r.openCount ? ' <span class="badge badge--red" title="Есть незакрытые смены — часы по ним не считаются">!</span>' : '');
@@ -217,13 +248,14 @@
   function csv() {
     if (!dataFits()) return;
     var lines = [['Сотрудник', 'Должность', 'Оплата', 'Ставка', 'Смен', 'Часов', 'Начислено', 'Премии', 'Штрафы', 'Авансы', 'Выплаты', 'К выплате']];
-    data.rows.forEach(function (r) {
+    var v = view();
+    v.rows.forEach(function (r) {
       lines.push([r.name, r.position || '', Ui.PAY_NAMES[r.payType], r.rate, r.shifts, Ui.numRu(r.hours, 2), r.base, r.bonus, r.fine, r.advance, r.payout, r.due]);
     });
-    var t = data.totals;
+    var t = v.totals;
     lines.push(['Итого', '', '', '', t.shifts, Ui.numRu(t.hours, 2), t.base, t.bonus, t.fine, t.advance, t.payout, t.due]);
     var text = '﻿' + lines.map(function (l) { return l.map(function (c) { c = String(c); return /[;"\n]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c; }).join(';'); }).join('\r\n');
-    Ui.download('Ведомость ' + period.from + '—' + period.to + '.csv', text, 'text/csv;charset=utf-8');
+    Ui.download('Ведомость ' + period.from + '—' + period.to + (Admin.teamFilterName() ? ' — ' + Admin.teamFilterName() : '') + '.csv', text, 'text/csv;charset=utf-8');
   }
 
   Admin.register('payroll', { render: render, leave: leave });

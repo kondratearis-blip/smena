@@ -19,6 +19,16 @@ function sheetStore_() {
   var props = PropertiesService.getScriptProperties();
   var cache = {};
 
+  // Колонки, которых не было в первой версии (staff: с 15-й — teamId). На старом листе в этом столбце может стоять
+  // своя колонка владельца — такой столбец не читаем и не пишем (команды тогда выключены, см. hasColumn в ядре).
+  // Когда наш заголовок встал на место, ширину запоминаем в свойствах: дальше владелец может переименовать заголовок
+  var ADDED_FROM = { staff: 14 };
+  function usableWidth(t, sch, head) {
+    var from = ADDED_FROM[t], n = sch.cols.length;
+    if (from === undefined || props.getProperty(SMENA_PREFIX + 'width_' + t) === String(n)) return n;
+    for (var j = from; j < n; j++) if (head[j] && head[j] !== sch.heads[j]) return j;
+    return n;
+  }
   function prepare(sh, sch) {
     var n = sch.cols.length;
     sh.getRange(1, 1, sh.getMaxRows(), n).setNumberFormat('@');
@@ -35,37 +45,48 @@ function sheetStore_() {
   // дописываем недостающие названия из SCHEMA, свои названия владельца не трогаем.
   // Если в первой строке нет ни одного знакомого названия — это не заголовок (строку заголовка удалили
   // и вверх поднялись данные): такую строку не трогаем, чтобы не вписать названия в чужую запись
-  function repairHead(sh, sch, head) {
-    var n = sch.cols.length, first = -1, filled = false, known = false;
+  // n — сколько колонок наши (см. usableWidth). Возвращает true, если первая строка — наш заголовок (был или дописан)
+  function repairHead(sh, sch, head, n) {
+    var first = -1, filled = false, known = false;
     for (var j = 0; j < n; j++) {
       if (!head[j]) { if (first < 0) first = j; }
       else { filled = true; if (head[j] === sch.heads[j]) known = true; }
     }
-    if (first < 0 || (filled && !known)) return;
-    var heads = sch.heads.map(function (h, k) { return head[k] || h; });
+    if (first < 0) return known;
+    if (filled && !known) return false;
+    var heads = sch.heads.slice(0, n).map(function (h, k) { return head[k] || h; });
     sh.getRange(1, first + 1, sh.getMaxRows(), n - first).setNumberFormat('@');
     sh.getRange(1, 1, 1, n).setValues([heads]).setFontWeight('bold').setBackground('#15171c').setFontColor('#ffffff');
     sh.setFrozenRows(1);
+    return true;
   }
   function load(t) {
     if (cache[t]) return cache[t];
     var sh = sheetOf(t), sch = SmenaCore.SCHEMA[t], n = sch.cols.length;
+    // Владелец мог удалить пустые столбцы справа — без них чтение диапазона шире листа падает
+    var mc = sh.getMaxColumns();
+    if (mc < n) sh.insertColumnsAfter(mc, n - mc);
     var last = sh.getLastRow(), rows = [];
     // Читаем вместе с заголовком — проверка заголовка не стоит лишнего обращения к таблице
     var values = last > 0 ? sh.getRange(1, 1, last, n).getDisplayValues() : [];
-    repairHead(sh, sch, values[0] || []);
+    var head = values[0] || [], width = usableWidth(t, sch, head);
+    var ours = repairHead(sh, sch, head, width);
+    if (ADDED_FROM[t] !== undefined && width === n && ours && props.getProperty(SMENA_PREFIX + 'width_' + t) !== String(n)) {
+      props.setProperty(SMENA_PREFIX + 'width_' + t, String(n));
+    }
     for (var i = 1; i < values.length; i++) {
       var v = values[i];
       if (!v[0]) continue;
       var o = { _row: i + 1 };
-      for (var j = 0; j < n; j++) o[sch.cols[j]] = String(v[j]);
+      for (var j = 0; j < n; j++) o[sch.cols[j]] = j < width ? String(v[j]) : '';
       rows.push(o);
     }
-    cache[t] = { sheet: sh, rows: rows };
+    cache[t] = { sheet: sh, rows: rows, width: width };
     return cache[t];
   }
+  // Пишем только свои колонки: чужой столбец владельца (см. usableWidth) не трогаем
   function toValues(t, row) {
-    return SmenaCore.SCHEMA[t].cols.map(function (c) { return row[c] === undefined || row[c] === null ? '' : String(row[c]); });
+    return SmenaCore.SCHEMA[t].cols.slice(0, load(t).width).map(function (c) { return row[c] === undefined || row[c] === null ? '' : String(row[c]); });
   }
   function clean(o) { var c = {}; for (var k in o) if (k !== '_row') c[k] = o[k]; return c; }
   function writeRows(sh, startRow, values) {
@@ -83,6 +104,8 @@ function sheetStore_() {
   return {
     // Лист есть и заголовок в порядке (load создаёт лист и чинит заголовок)
     ensure: function (t) { return load(t).sheet; },
+    // Есть ли у листа место под колонку (см. usableWidth) — по нему ядро включает команды
+    hasColumn: function (t, col) { return SmenaCore.SCHEMA[t].cols.indexOf(col) < load(t).width; },
     all: function (t) { return load(t).rows.map(clean); },
     // Данные — не выше второй строки: первая всегда под заголовком
     insert: function (t, row) {
@@ -148,7 +171,7 @@ function randomBytes_(n) {
 // Ведомость отдельным листом — суммы числами, чтобы их можно было складывать формулами
 function exportPayroll_(data, settings) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var name = 'Ведомость ' + data.from + ' — ' + data.to;
+  var name = 'Ведомость ' + data.from + ' — ' + data.to + (data.label ? ' — ' + data.label : '');
   var sh = ss.getSheetByName(name);
   if (sh) sh.clear(); else sh = ss.insertSheet(name);
   var names = { hour: 'В час', shift: 'За смену', month: 'Оклад' };

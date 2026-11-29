@@ -17,7 +17,7 @@
 
   // Шапка перерисовывается целиком — запоминаем, какая её кнопка была в фокусе, и возвращаем фокус после перерисовки
   function headFocus() {
-    var a = document.activeElement, keys = ['data-m', 'data-view'];
+    var a = document.activeElement, keys = ['data-m', 'data-view', 'data-team-filter', 'data-filter'];
     if (!a || !a.hasAttribute || !el.contains(a)) return null;
     for (var i = 0; i < keys.length; i++) if (a.hasAttribute(keys[i])) return { key: keys[i], val: a.getAttribute(keys[i]) };
     return null;
@@ -32,10 +32,13 @@
 
   function drawHead() {
     var b = bounds(), focused = headFocus();
-    var staffOpts = '<option value="">Все сотрудники</option>' + state.staff.slice().sort(function (a, c) { return a.name.localeCompare(c.name, 'ru'); }).map(function (s) { return '<option value="' + esc(s.id) + '"' + (filter === s.id ? ' selected' : '') + '>' + esc(s.name) + '</option>'; }).join('');
-    $('#tsHead', el).innerHTML = Admin.head('Табель', 'Кто сколько отработал: ' + esc(Ui.rangeLabel(b.from, b.to)),
+    // Список сотрудников — только из выбранной команды; выбранный человек из другой команды сбрасывается
+    if (filter && !Admin.inTeam(filter)) filter = '';
+    var staffOpts = '<option value="">Все сотрудники</option>' + state.staff.filter(Admin.inTeam).sort(function (a, c) { return a.name.localeCompare(c.name, 'ru'); }).map(function (s) { return '<option value="' + esc(s.id) + '"' + (filter === s.id ? ' selected' : '') + '>' + esc(s.name) + '</option>'; }).join('');
+    $('#tsHead', el).innerHTML = Admin.head('Табель', 'Кто сколько отработал: ' + esc(Ui.rangeLabel(b.from, b.to)) + (Admin.teamFilterName() ? ' · команда «' + esc(Admin.teamFilterName()) + '»' : ''),
       '<div class="week-nav"><button class="btn btn--icon" type="button" data-m="-1" aria-label="Прошлый месяц">' + icon('left') + '</button><b style="text-transform:capitalize">' + esc(Ui.monthLabel(month)) + '</b><button class="btn btn--icon" type="button" data-m="1" aria-label="Следующий месяц"' + (month >= state.today.slice(0, 7) ? ' disabled' : '') + '>' + icon('right') + '</button></div>' +
       '<div class="seg" role="group" aria-label="Вид"><button type="button" data-view="grid" aria-pressed="' + (view === 'grid') + '">' + icon('table') + '<span class="sr-only">Сетка</span></button><button type="button" data-view="list" aria-pressed="' + (view === 'list') + '">' + icon('list') + '<span class="sr-only">Список</span></button></div>' +
+      Admin.teamSelect() +
       (view === 'list' ? '<select class="input select" style="min-height:40px;width:auto" data-filter aria-label="Сотрудник">' + staffOpts + '</select>' : '') +
       '<button class="btn btn--sm" type="button" data-csv>' + icon('download') + 'Excel</button>' +
       '<button class="btn btn--primary btn--sm" type="button" data-add>' + icon('plus') + 'Отметка</button>');
@@ -49,6 +52,7 @@
     $$('[data-view]', el).forEach(function (btn) { btn.addEventListener('click', function () { view = btn.getAttribute('data-view'); drawHead(); draw(true); }); });
     var f = $('[data-filter]', el);
     if (f) f.addEventListener('change', function () { filter = f.value; draw(true); });
+    Admin.bindTeamSelect($('#tsHead', el), function () { drawHead(); draw(true); });
     $('[data-csv]', el).addEventListener('click', csv);
     $('[data-add]', el).addEventListener('click', function () { Admin.entryEditor(null, { staffId: filter || '', date: month === state.today.slice(0, 7) ? state.today : bounds().to }, afterSave); });
     restoreFocus(focused);
@@ -75,7 +79,7 @@
       var days = SmenaCore.staffDays(s, b.from, b.to, data.shifts, data.entries, state.settings, now);
       var has = days.some(function (d) { return d.entries.length || d.plan.length; });
       return { staff: s, days: days, has: has };
-    }).filter(function (r) { return r.staff.active === '1' || r.has; }).sort(function (a, c) { return a.staff.name.localeCompare(c.staff.name, 'ru'); });
+    }).filter(function (r) { return (r.staff.active === '1' || r.has) && Admin.inTeam(r.staff); }).sort(function (a, c) { return a.staff.name.localeCompare(c.staff.name, 'ru'); });
   }
 
   function draw(animate) {
@@ -198,7 +202,7 @@
 
   function drawList(body, animate) {
     var tzv = Admin.tz(), roundMin = U.num(state.settings.roundMinutes);
-    var list = data.entries.filter(function (e) { return e.date >= bounds().from && (!filter || e.staffId === filter); }).sort(function (a, c) { return a.inAt < c.inAt ? 1 : -1; });
+    var list = data.entries.filter(function (e) { return e.date >= bounds().from && (!filter || e.staffId === filter) && Admin.inTeam(e.staffId); }).sort(function (a, c) { return a.inAt < c.inAt ? 1 : -1; });
     if (!list.length) { body.innerHTML = '<div class="card"><div class="empty"><b>Отметок нет</b>Сотрудники отмечаются со своих телефонов, а вы можете добавить отметку вручную.</div></div>'; return; }
     var now = Date.now();
     var html = '<div class="table-wrap"><table class="table"><thead><tr><th>Дата</th><th>Сотрудник</th><th>План</th><th class="r">Пришёл</th><th class="r">Ушёл</th><th class="r">Часы</th><th>Отметка</th><th>Заметка</th><th></th></tr></thead><tbody>';
@@ -242,7 +246,7 @@
       lines.push([r.staff.name, r.staff.position || ''].concat(cells).concat([Ui.numRu(h, 2), sh, late]));
     });
     var text = '﻿' + lines.map(function (l) { return l.map(function (c) { c = String(c); return /[;"\n]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c; }).join(';'); }).join('\r\n');
-    Ui.download('Табель ' + month + '.csv', text, 'text/csv;charset=utf-8');
+    Ui.download('Табель ' + month + (Admin.teamFilterName() ? ' — ' + Admin.teamFilterName() : '') + '.csv', text, 'text/csv;charset=utf-8');
   }
 
   Admin.register('timesheet', { render: render, leave: leave });

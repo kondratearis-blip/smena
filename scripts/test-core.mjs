@@ -878,5 +878,92 @@ eq([U.dayLabel('2026-11-18'), U.dayLabel('2026-01-01'), U.dayLabel('2026-05-09')
   f.store.update = origUpd; f.store.lock = origLock;
 }
 
+// Команды сотрудников
+{
+  const fs = Core.memoryStore({});
+  const fc = Core.createCore(fs, { now: () => NOW, randomBytes: (n) => Array.from(randomBytes(n)) });
+  const fcall = (action, payload = {}) => fc.handle(Object.assign({ action }, payload));
+  const fmust = (action, payload) => { const r = fcall(action, payload); if (!r.ok) throw new Error(action + ': ' + r.error); return r.data; };
+  fc.setAdminPassword('secret123');
+  const T = fmust('adminLogin', { login: 'admin', password: 'secret123' }).token;
+  eq(fmust('adminInit', { token: T }).settings.teamsList, [], 'команды: по умолчанию нет');
+  const s1 = fmust('saveStaff', { token: T, staff: { name: 'Аня' } }).staff;
+  const s2 = fmust('saveStaff', { token: T, staff: { name: 'Боря' } }).staff;
+  const s3 = fmust('saveStaff', { token: T, staff: { name: 'Вика' } }).staff;
+  eq(s1.teamId, '', 'команды: новый сотрудник без команды');
+  ok(!fcall('saveTeam', { team: { name: 'Кухня' } }).ok, 'команды: без токена нельзя');
+  ok(!fcall('saveTeam', { token: T, team: { name: '  ' } }).ok, 'команды: пустое название — ошибка');
+  const k = fmust('saveTeam', { token: T, team: { name: 'Кухня' }, members: [s1.id, s2.id] });
+  ok(/^[a-z0-9]{8}$/.test(k.team.id) && k.team.color, 'команды: создана с id и цветом');
+  eq(k.staff.filter((x) => x.teamId === k.team.id).map((x) => x.name).sort(), ['Аня', 'Боря'], 'команды: состав записан');
+  eq(fcall('saveTeam', { token: T, team: { name: 'кухня' } }).error, 'Команда «Кухня» уже есть', 'команды: повтор названия без учёта регистра');
+  const before = JSON.stringify(fs.all('staff'));
+  ok(!fcall('saveTeam', { token: T, team: { name: 'Зал' }, members: [s3.id, 'nope'] }).ok, 'команды: неизвестный сотрудник — ошибка');
+  ok(JSON.stringify(fs.all('staff')) === before && fmust('adminInit', { token: T }).settings.teamsList.length === 1, 'команды: при ошибке ничего не записано');
+  const z = fmust('saveTeam', { token: T, team: { name: 'Зал', color: '#27AE60' }, members: [s3.id, s2.id] });
+  eq(z.staff.map((x) => [x.name, x.teamId === z.team.id ? 'Зал' : x.teamId === k.team.id ? 'Кухня' : '']).sort(), [['Аня', 'Кухня'], ['Боря', 'Зал'], ['Вика', 'Зал']], 'команды: сотрудник переходит из команды в команду');
+  const r = fmust('saveTeam', { token: T, team: { id: k.team.id, name: 'Кухня и мойка' }, members: [] });
+  eq([r.team.id, r.team.name, r.team.color], [k.team.id, 'Кухня и мойка', k.team.color], 'команды: переименование сохраняет id и цвет');
+  eq(r.staff.find((x) => x.id === s1.id).teamId, '', 'команды: пустой состав — все вышли');
+  eq(fmust('saveTeam', { token: T, team: { id: k.team.id, name: 'Кухня' } }).staff.find((x) => x.id === s2.id).teamId, z.team.id, 'команды: без members состав не меняется');
+  eq(fmust('saveStaff', { token: T, staff: { id: s1.id, name: 'Аня', teamId: k.team.id } }).staff.teamId, k.team.id, 'команды: команда из карточки сотрудника');
+  eq(fmust('saveStaff', { token: T, staff: { id: s1.id, name: 'Аня Ким' } }).staff.teamId, k.team.id, 'команды: правка без teamId команду не сбрасывает');
+  eq(fcall('saveStaff', { token: T, staff: { id: s1.id, name: 'Аня', teamId: 'zzzzzzzz' } }).error, 'Команда не найдена — обновите страницу', 'команды: неизвестная команда — ошибка');
+  eq(fcall('saveTeam', { token: T, team: { id: 'zzzzzzzz', name: 'X' } }).error, 'Команда не найдена — обновите страницу', 'команды: правка несуществующей — ошибка');
+  const d = fmust('deleteTeam', { token: T, id: z.team.id });
+  eq(d.settings.teamsList.map((t) => t.name), ['Кухня'], 'команды: удалена');
+  eq(d.staff.filter((x) => x.teamId).map((x) => x.name), ['Аня Ким'], 'команды: участники удалённой — без команды, сами остались');
+  ok(fcall('deleteTeam', { token: T, id: z.team.id }).ok, 'команды: повторное удаление не ошибка');
+  ok(!JSON.stringify(fmust('login', { pin: fmust('resetPin', { token: T, id: s1.id }).pin }).worker).includes('teamId'), 'команды: сотруднику teamId не уходит');
+  fs.update('settings', 'teams', { id: 'teams', value: 'не json' });
+  eq(fmust('adminInit', { token: T }).settings.teamsList, [], 'команды: испорченный список — пусто, без падения');
+  eq(fmust('exportAll', { token: T }).staff.find((x) => x.id === s1.id).teamId, k.team.id, 'команды: в выгрузке есть teamId');
+}
+
+// Команды: состав разницей, копирование недели и лист ведомости по команде, выключение хранилищем
+{
+  let exported = null;
+  const fs = Core.memoryStore({});
+  const fc = Core.createCore(fs, { now: () => NOW, randomBytes: (n) => Array.from(randomBytes(n)), exportPayroll: (data) => { exported = data; return { sheetName: 'x' }; } });
+  const fcall = (action, payload = {}) => fc.handle(Object.assign({ action }, payload));
+  const fmust = (action, payload) => { const r = fcall(action, payload); if (!r.ok) throw new Error(action + ': ' + r.error); return r.data; };
+  fc.setAdminPassword('secret123');
+  const T = fmust('adminLogin', { login: 'admin', password: 'secret123' }).token;
+  const p = ['Аня', 'Боря', 'Вика', 'Гоша'].map((name) => fmust('saveStaff', { token: T, staff: { name, payType: 'shift', rate: 1000, startDate: '2026-11-01' } }).staff);
+  const k = fmust('saveTeam', { token: T, team: { name: 'Точка 1' }, add: [p[0].id, p[1].id] }).team;
+  const teamOf = () => Object.fromEntries(fmust('adminInit', { token: T }).staff.map((x) => [x.name, x.teamId === k.id ? 1 : 0]));
+  eq(teamOf(), { 'Аня': 1, 'Боря': 1, 'Вика': 0, 'Гоша': 0 }, 'команды: add добавляет');
+  // С другого устройства добавили Вику; окно со старым списком убирает Борю — Вика остаётся
+  fmust('saveTeam', { token: T, team: { id: k.id, name: 'Точка 1' }, add: [p[2].id] });
+  fmust('saveTeam', { token: T, team: { id: k.id, name: 'Точка 1' }, remove: [p[1].id] });
+  eq(teamOf(), { 'Аня': 1, 'Боря': 0, 'Вика': 1, 'Гоша': 0 }, 'команды: remove не трогает добавленных с другого устройства');
+  const z = fmust('saveTeam', { token: T, team: { name: 'Точка 2' }, add: [p[3].id] }).team;
+  fmust('saveTeam', { token: T, team: { id: z.id, name: 'Точка 2' }, remove: [p[0].id] });
+  eq(teamOf()['Аня'], 1, 'команды: remove человека из чужой команды ничего не меняет');
+  ok(!fcall('saveTeam', { token: T, team: { id: k.id, name: 'Точка 1' }, add: 'x' }).ok, 'команды: add не массив — ошибка');
+  // Копирование недели только для команды
+  ['2026-11-02', '2026-11-03'].forEach((date) => p.forEach((x) => fmust('saveShift', { token: T, shift: { staffId: x.id, date, start: '09:00', end: '18:00', breakMin: 60 } })));
+  fmust('saveShift', { token: T, shift: { staffId: p[3].id, date: '2026-11-10', start: '10:00', end: '19:00', breakMin: 0 } });
+  const cw = fmust('copyWeek', { token: T, from: '2026-11-02', to: '2026-11-09', replace: true, staffIds: [p[0].id, p[2].id] });
+  eq([cw.shifts.length, cw.removed.length], [4, 0], 'copyWeek: только люди команды');
+  const nov10 = fs.all('shifts').filter((x) => x.date >= '2026-11-09' && x.date <= '2026-11-15');
+  ok(nov10.some((x) => x.staffId === p[3].id && x.start === '10:00') && !nov10.some((x) => x.staffId === p[1].id), 'copyWeek: замена не трогает другие команды');
+  eq(fcall('copyWeek', { token: T, from: '2026-11-16', to: '2026-11-23', staffIds: [p[0].id] }).error, 'У этой команды на неделе-образце нет смен', 'copyWeek: у команды нет смен — понятная ошибка');
+  ok(!fcall('copyWeek', { token: T, from: '2026-11-02', to: '2026-11-09', staffIds: 'x' }).ok, 'copyWeek: staffIds не массив — ошибка');
+  // Лист ведомости по команде
+  fmust('exportSheet', { token: T, from: '2026-11-01', to: '2026-11-30', staffIds: [p[0].id, p[2].id], label: 'Точка: 1 / [центр]' });
+  eq([exported.rows.map((r) => r.name).sort(), exported.totals.shifts, exported.label], [['Аня', 'Вика'], exported.rows.reduce((a, r) => a + r.shifts, 0), 'Точка 1  центр'], 'exportSheet: только команда, итоги по ней, безопасная подпись');
+  fmust('exportSheet', { token: T, from: '2026-11-01', to: '2026-11-30' });
+  eq([exported.rows.length, exported.label], [4, ''], 'exportSheet: без staffIds — все');
+  // Хранилище без колонки teamId (Google-таблица со своей колонкой владельца)
+  fs.hasColumn = () => false;
+  const st = fmust('adminInit', { token: T }).settings;
+  ok(!st.teamsList && /Команды выключены/.test(st.teamsOff), 'команды: выключены хранилищем — teamsList нет, причина есть');
+  ok(/Команды выключены/.test(fcall('saveTeam', { token: T, team: { name: 'Новая' } }).error) && /Команды выключены/.test(fcall('deleteTeam', { token: T, id: k.id }).error), 'команды: выключены — saveTeam и deleteTeam отвечают причиной');
+  ok(fcall('saveStaff', { token: T, staff: { id: p[1].id, name: 'Боря', teamId: k.id } }).ok, 'команды: выключены — saveStaff с teamId не падает');
+  delete fs.hasColumn;
+  eq(teamOf()['Боря'], 0, 'команды: выключены — teamId не записан');
+}
+
 console.log(`\nТесты ядра: пройдено ${passed}, ошибок ${failed}`);
 process.exit(failed ? 1 : 0);

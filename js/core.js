@@ -223,8 +223,8 @@ var SmenaCore = (function () {
   var SCHEMA = {
     staff: {
       title: 'Сотрудники',
-      cols: ['id', 'name', 'position', 'phone', 'payType', 'rate', 'color', 'active', 'pinHash', 'pinVersion', 'note', 'createdAt', 'startDate', 'archivedAt'],
-      heads: ['ID', 'Имя', 'Должность', 'Телефон', 'Оплата (hour — в час, shift — за смену, month — оклад)', 'Ставка', 'Цвет', 'Работает (1 — да, 0 — архив)', 'Код входа (зашифрован)', 'Версия кода', 'Заметка', 'Добавлен', 'Работает с', 'В архиве с']
+      cols: ['id', 'name', 'position', 'phone', 'payType', 'rate', 'color', 'active', 'pinHash', 'pinVersion', 'note', 'createdAt', 'startDate', 'archivedAt', 'teamId'],
+      heads: ['ID', 'Имя', 'Должность', 'Телефон', 'Оплата (hour — в час, shift — за смену, month — оклад)', 'Ставка', 'Цвет', 'Работает (1 — да, 0 — архив)', 'Код входа (зашифрован)', 'Версия кода', 'Заметка', 'Добавлен', 'Работает с', 'В архиве с', 'Команда (ID из настроек)']
     },
     shifts: {
       title: 'График',
@@ -269,7 +269,8 @@ var SmenaCore = (function () {
     geoLat: '',
     geoLng: '',
     geoRadius: '0',
-    templates: JSON.stringify(DEFAULT_TEMPLATES)
+    templates: JSON.stringify(DEFAULT_TEMPLATES),
+    teams: '[]' // команды: [{ id, name, color }], у сотрудника — teamId
   };
   var SETTING_KEYS = Object.keys(DEFAULTS);
   var PAY_TYPES = { hour: 1, shift: 1, month: 1 };
@@ -286,7 +287,32 @@ var SmenaCore = (function () {
     } catch (e) { return DEFAULT_TEMPLATES.slice(); }
   }
 
+  // Команды сотрудников: список в настройках, испорченные записи и повторы id отбрасываем
+  var MAX_TEAMS = 30;
+  function isColor(c) { return /^#[0-9a-fA-F]{6}$/.test(c || ''); }
+  function parseTeams(raw) {
+    var arr;
+    try { arr = JSON.parse(raw || '[]'); } catch (e) { return []; }
+    if (!Array.isArray(arr)) return [];
+    var seen = {};
+    return arr.filter(function (t) {
+      if (!t || !/^[a-z0-9]{4,16}$/.test(String(t.id)) || seen[t.id] || !str(t.name, 40)) return false;
+      seen[t.id] = 1;
+      return true;
+    }).slice(0, MAX_TEAMS).map(function (t) {
+      return { id: String(t.id), name: str(t.name, 40), color: isColor(t.color) ? t.color : COLORS[0] };
+    });
+  }
+
   /* ---------------- Расчёт дней и ведомости (чистые функции) ---------------- */
+
+  // Итоги ведомости по строкам (вся ведомость или только выбранная команда)
+  function payrollTotals(rows) {
+    var totals = { base: 0, bonus: 0, fine: 0, advance: 0, payout: 0, total: 0, paid: 0, due: 0, hours: 0, shifts: 0 };
+    rows.forEach(function (r) { Object.keys(totals).forEach(function (k) { totals[k] += r[k]; }); });
+    totals.hours = Math.round(totals.hours * 100) / 100;
+    return totals;
+  }
 
   // Незакрытая отметка «зависла» (её закрывает админ, а сотрудник может начать новую), когда прошло
   // больше staleHours от прихода И больше 2 часов после конца смены по графику на дату отметки.
@@ -480,6 +506,7 @@ var SmenaCore = (function () {
       var out = {};
       SETTING_KEYS.forEach(function (k) { out[k] = s[k]; });
       out.templatesList = parseTemplates(s.templates);
+      if (teamsOn()) out.teamsList = parseTeams(s.teams); else out.teamsOff = TEAMS_OFF;
       out.geoOn = num(s.geoRadius) > 0 && s.geoLat !== '' && s.geoLng !== '';
       return out;
     }
@@ -558,6 +585,18 @@ var SmenaCore = (function () {
       if (String(p.v) !== String(store.getPrivate('adminVersion') || '0')) fail('Пароль администратора сменили — войдите снова', 'auth');
       return p;
     }
+    // Хранилище может не дать колонку teamId (в Google-таблице столбец занят своей колонкой владельца) —
+    // тогда команды выключены: интерфейс их прячет, действия с командами отвечают понятной ошибкой
+    var TEAMS_OFF = 'Команды выключены: на листе «Сотрудники» после колонки «В архиве с» стоит ваша колонка. Перенесите её правее — и команды заработают.';
+    function teamsOn() { return typeof store.hasColumn !== 'function' || store.hasColumn('staff', 'teamId'); }
+    // id команды из запроса: пусто — без команды; неизвестная команда (удалили на другом устройстве) — ошибка
+    function knownTeam(id) {
+      id = str(id);
+      if (!id) return '';
+      var ok = parseTeams(settings().teams).some(function (t) { return t.id === id; });
+      if (!ok) fail('Команда не найдена — обновите страницу');
+      return id;
+    }
     function findStaff(id) {
       var list = store.all('staff');
       for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
@@ -601,7 +640,7 @@ var SmenaCore = (function () {
       return {
         id: s.id, name: s.name, position: s.position, phone: s.phone, payType: s.payType, rate: num(s.rate),
         color: s.color, active: s.active, note: s.note, createdAt: s.createdAt, pinVersion: s.pinVersion,
-        startDate: s.startDate || '', archivedAt: s.archivedAt || ''
+        startDate: s.startDate || '', archivedAt: s.archivedAt || '', teamId: s.teamId || ''
       };
     }
     // Что видит сам сотрудник: без телефона и заметки админа, ставка — только если ему показывают деньги
@@ -810,10 +849,7 @@ var SmenaCore = (function () {
         rows.push(r);
       });
       rows.sort(function (a, b) { return a.name.localeCompare(b.name, 'ru'); });
-      var totals = { base: 0, bonus: 0, fine: 0, advance: 0, payout: 0, total: 0, paid: 0, due: 0, hours: 0, shifts: 0 };
-      rows.forEach(function (r) { Object.keys(totals).forEach(function (k) { totals[k] += r[k]; }); });
-      totals.hours = Math.round(totals.hours * 100) / 100;
-      return { from: from, to: to, rows: rows, totals: totals };
+      return { from: from, to: to, rows: rows, totals: payrollTotals(rows) };
     }
 
     /* ----- Действия API ----- */
@@ -923,6 +959,7 @@ var SmenaCore = (function () {
         // «Работает с»: с этой даты считается оклад. Пусто у старых записей — без ограничения.
         var startDate = str(input.startDate);
         if (startDate && !isDate(startDate)) fail('Неверная дата «Работает с»');
+        if ('teamId' in input && teamsOn()) fields.teamId = knownTeam(input.teamId);
         if (input.id) {
           var cur = findStaff(input.id);
           if (!cur) fail('Сотрудник не найден');
@@ -933,7 +970,7 @@ var SmenaCore = (function () {
         }
         var p = uniquePin(), tz = tzOf();
         fields.startDate = startDate || localDate(now(), tz);
-        var fresh = Object.assign({ id: rid(), active: '1', pinHash: p.hash, pinVersion: '1', createdAt: isoLocal(now(), tz), archivedAt: '' }, fields);
+        var fresh = Object.assign({ id: rid(), active: '1', pinHash: p.hash, pinVersion: '1', createdAt: isoLocal(now(), tz), archivedAt: '', teamId: '' }, fields);
         store.insert('staff', fresh);
         return { staff: publicStaff(fresh), pin: p.pin };
       },
@@ -958,6 +995,69 @@ var SmenaCore = (function () {
         else if (!(cur.active !== '1' && isDate(cur.archivedAt))) row.archivedAt = localDate(now(), tzOf());
         store.update('staff', row.id, row);
         return { staff: publicStaff(row) };
+      },
+
+      /* --- администратор: команды --- */
+      // Создать или изменить команду. Состав (всё необязательно): members — полный список, кого нет — выходит;
+      // add / remove — только изменения (так правка с устаревшим списком не выкинет людей, добавленных с другого устройства)
+      saveTeam: function (req) {
+        requireAdmin(req);
+        if (!teamsOn()) fail(TEAMS_OFF);
+        var input = req.team || {};
+        var name = str(input.name, 40);
+        if (!name) fail('Укажите название команды');
+        var list = parseTeams(settings().teams), id = str(input.id), idx = -1, i;
+        if (id) {
+          for (i = 0; i < list.length; i++) if (list[i].id === id) idx = i;
+          if (idx < 0) fail('Команда не найдена — обновите страницу');
+        }
+        for (i = 0; i < list.length; i++) {
+          if (i !== idx && list[i].name.toLowerCase() === name.toLowerCase()) fail('Команда «' + list[i].name + '» уже есть');
+        }
+        if (idx < 0 && list.length >= MAX_TEAMS) fail('Не больше ' + MAX_TEAMS + ' команд');
+        var team = {
+          id: idx >= 0 ? id : rid(8), name: name,
+          color: isColor(input.color) ? input.color : (idx >= 0 ? list[idx].color : COLORS[list.length % COLORS.length])
+        };
+        // Все проверки состава — до первой записи
+        var changes = [];
+        if (req.members !== undefined || req.add !== undefined || req.remove !== undefined) {
+          var staff = store.all('staff'), byId = {};
+          staff.forEach(function (s) { byId[s.id] = s; });
+          var idSet = function (arr) {
+            if (arr === undefined) return null;
+            if (!Array.isArray(arr)) fail('Неверный состав команды');
+            var set = {};
+            arr.forEach(function (m) { m = String(m); if (!byId[m]) fail('Сотрудник не найден — обновите страницу'); set[m] = 1; });
+            return set;
+          };
+          var want = idSet(req.members), add = idSet(req.add), remove = idSet(req.remove);
+          staff.forEach(function (s) {
+            var inTeam = s.teamId === team.id, next = inTeam;
+            if (want) next = !!want[s.id];
+            if (add && add[s.id]) next = true;
+            if (remove && remove[s.id]) next = false;
+            if (next !== inTeam) changes.push(Object.assign({}, s, { teamId: next ? team.id : '' }));
+          });
+        }
+        if (idx >= 0) list[idx] = team; else list.push(team);
+        setSetting('teams', JSON.stringify(list));
+        changes.forEach(function (row) { store.update('staff', row.id, row); });
+        return { team: team, settings: publicSettings(settings()), staff: store.all('staff').map(publicStaff) };
+      },
+      // Удалить команду: сотрудники остаются, просто без команды
+      deleteTeam: function (req) {
+        requireAdmin(req);
+        if (!teamsOn()) fail(TEAMS_OFF);
+        var id = str(req.id);
+        if (!id) fail('Команда не найдена');
+        var list = parseTeams(settings().teams);
+        var rest = list.filter(function (t) { return t.id !== id; });
+        if (rest.length !== list.length) setSetting('teams', JSON.stringify(rest));
+        store.all('staff').forEach(function (s) {
+          if (s.teamId === id) store.update('staff', s.id, Object.assign({}, s, { teamId: '' }));
+        });
+        return { id: id, settings: publicSettings(settings()), staff: store.all('staff').map(publicStaff) };
       },
 
       /* --- администратор: график --- */
@@ -987,9 +1087,16 @@ var SmenaCore = (function () {
         if (!isDate(req.from) || !isDate(req.to)) fail('Неверные недели');
         var from = mondayOf(req.from), to = mondayOf(req.to), shift = diffDays(from, to);
         if (shift === 0) fail('Это та же неделя');
-        var all = store.all('shifts');
+        // staffIds (необязательно) — копировать и заменять смены только этих сотрудников (выбрана команда)
+        var only = null;
+        if (req.staffIds !== undefined) {
+          if (!Array.isArray(req.staffIds)) fail('Неверный список сотрудников');
+          only = {};
+          req.staffIds.forEach(function (id) { only[String(id)] = 1; });
+        }
+        var all = store.all('shifts').filter(function (s) { return !only || only[s.staffId]; });
         var source = all.filter(function (s) { return s.date >= from && s.date <= addDays(from, 6); });
-        if (!source.length) fail('На неделе-образце нет смен');
+        if (!source.length) fail(only ? 'У этой команды на неделе-образце нет смен' : 'На неделе-образце нет смен');
         var target = all.filter(function (s) { return s.date >= to && s.date <= addDays(to, 6); });
         var removed = [];
         if (req.replace && target.length) {
@@ -1272,6 +1379,15 @@ var SmenaCore = (function () {
         requireAdmin(req);
         if (typeof env.exportPayroll !== 'function') fail('Выгрузка листом работает только с Google-таблицей');
         var data = payroll(req.from, req.to);
+        // staffIds и label (необязательно) — лист только по выбранной команде, её название — в имени листа
+        if (req.staffIds !== undefined) {
+          if (!Array.isArray(req.staffIds)) fail('Неверный список сотрудников');
+          var only = {};
+          req.staffIds.forEach(function (id) { only[String(id)] = 1; });
+          data.rows = data.rows.filter(function (r) { return only[r.staffId]; });
+          data.totals = payrollTotals(data.rows);
+        }
+        data.label = str(req.label, 40).replace(/[\[\]*?\/\\:'"]/g, '');
         return env.exportPayroll(data, settings());
       },
       // Все данные компании одним объектом (кнопка «Скачать все данные»). Хеши кодов входа не отдаём.
@@ -1293,7 +1409,7 @@ var SmenaCore = (function () {
     var WRITES = {
       login: 1, adminLogin: 1, clockIn: 1, clockOut: 1, saveStaff: 1, resetPin: 1, archiveStaff: 1, saveShift: 1, deleteShift: 1,
       copyWeek: 1, saveEntry: 1, deleteEntry: 1, saveAdjustment: 1, deleteAdjustment: 1, payOut: 1, saveSettings: 1, changeCredentials: 1, exportSheet: 1,
-      saveEntries: 1,
+      saveEntries: 1, saveTeam: 1, deleteTeam: 1,
       adminClockIn: 1, closeEntry: 1,
       resetLoginLocks: 1
     };

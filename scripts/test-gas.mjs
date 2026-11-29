@@ -10,9 +10,12 @@ const ok = (c, name, extra) => { if (c) passed++; else { failed++; console.log('
 function makeSheet(name, id) {
   const data = []; // data[row-1][col-1]
   const fmt = []; // формат ячеек: fmt[row-1][col-1]
-  let maxRows = 1000;
+  let maxRows = 1000, maxCols = 26;
   const sheet = {
     name, data, fmt,
+    getMaxColumns: () => maxCols,
+    insertColumnsAfter: (after, n) => { maxCols += n; },
+    setMaxColumns: (n) => { maxCols = n; },
     formatAt: (r, c) => (fmt[r - 1] || [])[c - 1],
     getName: () => name,
     getSheetId: () => id,
@@ -24,7 +27,7 @@ function makeSheet(name, id) {
     clear: () => { data.length = 0; fmt.length = 0; },
     autoResizeColumns: () => {},
     getRange: (row, col, nr = 1, nc = 1) => {
-      if (row + nr - 1 > maxRows) throw new Error('Диапазон за пределами листа');
+      if (row + nr - 1 > maxRows || col + nc - 1 > maxCols) throw new Error('Диапазон за пределами листа');
       const range = {
         setValues: (vals) => { for (let i = 0; i < nr; i++) { data[row - 1 + i] = data[row - 1 + i] || []; for (let j = 0; j < nc; j++) data[row - 1 + i][col - 1 + j] = vals[i][j]; } return range; },
         getDisplayValues: () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => { const v = (data[row - 1 + i] || [])[col - 1 + j]; return v === undefined ? '' : String(v); })),
@@ -265,6 +268,43 @@ shiftSheet.data.shift(); shiftSheet.fmt.shift();
 const firstShiftRow = JSON.stringify(shiftSheet.data[0]);
 const rng2 = post({ action: 'range', token: T2, from: '2026-11-01', to: '2026-11-30' });
 ok(rng2.ok && JSON.stringify(shiftSheet.data[0]) === firstShiftRow, 'данные в первой строке не принимаются за заголовок', shiftSheet.data[0]);
+
+// Команды и колонка teamId на старых листах
+{
+  const sh = ss.getSheetByName('Сотрудники');
+  const heads = context.SmenaCore.SCHEMA.staff.heads, O = heads.length - 1; // индекс teamId (столбец O)
+  // Владелец удалил пустые столбцы справа: лист уже, чем схема — столбцы дорисовываются, всё читается
+  sh.data.forEach((r) => { if (r) r.length = Math.min(r.length, O); });
+  sh.setMaxColumns(O);
+  const i1 = post({ action: 'adminInit', token: T2 });
+  ok(i1.ok && sh.getMaxColumns() >= heads.length, 'узкий лист: столбцы дорисованы, данные читаются', i1.error);
+  ok(sh.data[0][O] === heads[O], 'узкий лист: заголовок «Команда» дописан');
+  // Старый лист (флага ширины нет), в столбце O — своя колонка владельца
+  delete props.smena_width_staff;
+  sh.data[0][O] = 'Telegram';
+  const r2 = sh.data.findIndex((r, i) => i > 0 && r && r[0]);
+  sh.data[r2][O] = '@ivan';
+  sh.fmt[r2] = sh.fmt[r2] || []; sh.fmt[r2][O] = 'General';
+  const i2 = post({ action: 'adminInit', token: T2 });
+  ok(i2.ok && !i2.data.settings.teamsList && /Команды выключены/.test(i2.data.settings.teamsOff), 'своя колонка в O: команды выключены с понятной причиной', i2.data && i2.data.settings);
+  ok(i2.data.staff.every((x) => x.teamId === ''), 'своя колонка в O: её значения не считаются командой');
+  const sid = sh.data[r2][0];
+  ok(post({ action: 'resetPin', token: T2, id: sid }).ok, 'своя колонка в O: правка сотрудника работает');
+  ok(sh.data[r2][O] === '@ivan' && sh.fmt[r2][O] === 'General' && sh.data[0][O] === 'Telegram', 'своя колонка в O: значение и формат владельца не тронуты', [sh.data[r2][O], sh.fmt[r2][O]]);
+  ok(/Команды выключены/.test(post({ action: 'saveTeam', token: T2, team: { name: 'Точка 1' } }).error), 'своя колонка в O: saveTeam отвечает причиной');
+  // Владелец перенёс колонку правее: команды включаются, после этого заголовок можно переименовать
+  sh.data.forEach((r) => { if (r) r[O] = ''; });
+  const i3 = post({ action: 'adminInit', token: T2 });
+  ok(i3.ok && Array.isArray(i3.data.settings.teamsList) && sh.data[0][O] === heads[O] && props.smena_width_staff === String(heads.length), 'столбец освобождён: команды включены, заголовок дописан, ширина запомнена');
+  const tm = post({ action: 'saveTeam', token: T2, team: { name: 'Точка 1' }, add: [sid] });
+  ok(tm.ok && sh.data[r2][O] === tm.data.team.id, 'команда записана в столбец O', tm.error);
+  sh.data[0][O] = 'Точка';
+  const i4 = post({ action: 'adminInit', token: T2 });
+  ok(i4.ok && i4.data.settings.teamsList.length === 1 && i4.data.staff.find((x) => x.id === sid).teamId === tm.data.team.id, 'переименованный заголовок «Команда» не выключает команды');
+  // Лист ведомости по команде — с названием команды в имени
+  const ex3 = post({ action: 'exportSheet', token: T2, from: '2026-11-01', to: '2026-11-30', staffIds: [sid], label: 'Точка 1' });
+  ok(ex3.ok && /— Точка 1$/.test(ex3.data.sheetName), 'лист ведомости по команде', ex3.data);
+}
 
 console.log(`\nТесты Apps Script: пройдено ${passed}, ошибок ${failed}`);
 process.exit(failed ? 1 : 0);

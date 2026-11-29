@@ -872,3 +872,100 @@ button.sd-day:hover { border-color: color-mix(in srgb, var(--ink) 35%, var(--lin
   .sd-dow { font-size: 10.5px; letter-spacing: 0; }
   .sd-day .tv { font-size: 10.5px; }
 }
+
+/* ---------- Команды ---------- */
+.teams-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 14px; }
+.team-chip-group { display: inline-flex; align-items: center; gap: 0; }
+.team-chip { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 12px; border: 1px solid var(--line); background: var(--surface); color: var(--ink-2); border-radius: 99px; cursor: pointer; font-size: 14px; font-weight: 560; }
+.team-chip b { font-weight: 640; color: var(--muted); font-variant-numeric: tabular-nums; }
+.team-chip:hover { background: var(--surface-2); }
+.team-chip[aria-pressed="true"] { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+.team-chip[aria-pressed="true"] b { color: inherit; opacity: .7; }
+.team-chip:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.team-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--c); flex: none; }
+.team-badge { display: inline-flex; align-items: center; gap: 6px; margin-top: 5px; height: 22px; padding: 0 9px; border-radius: 99px; font-size: 12px; font-weight: 600; background: color-mix(in srgb, var(--c) 16%, var(--surface)); color: var(--ink); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 35%, transparent); }
+.team-badge::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
+.team-select { min-height: 40px; width: auto; max-width: 200px; }
+.team-members { border: 0; padding: 0; margin: 0; display: grid; gap: 6px; }
+.team-members legend { padding: 0; margin-bottom: 6px; font-size: 13.5px; font-weight: 560; color: var(--ink-2); }
+.team-member { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; cursor: pointer; }
+.team-member:has(input:checked) { border-color: var(--ink); background: var(--surface-2); }
+.team-member input { width: 18px; height: 18px; accent-color: var(--ink); flex: none; }
+.team-member span { display: grid; min-width: 0; }
+.team-member small { color: var(--muted); font-size: 12.5px; }
+.sched tr.sched-group th { text-align: left; padding: 14px 12px 6px; background: var(--surface-2); font-size: 13.5px; font-weight: 650; position: static; }
+.sched tr.sched-group th small { color: var(--muted); font-weight: 520; margin-left: 4px; }
+.sched tr.sched-group .team-dot { margin-right: 8px; vertical-align: 0; }
+/* Подпись группы прилипает к левому краю, когда широкую таблицу листают вбок */
+.sched-group__label { position: sticky; left: 12px; display: inline-flex; align-items: center; white-space: nowrap; }
+@media (max-width: 640px) {
+  /* Отступ со всех сторон — чтобы рамка фокуса у крайних чипов не обрезалась прокруткой; отрицательный margin держит прежнее место */
+  .teams-bar { flex-wrap: nowrap; overflow-x: auto; padding: 5px; margin: -5px -5px 13px; scrollbar-width: none; }
+  .team-chip { white-space: nowrap; }
+  .team-select { max-width: 150px; }
+}
+@media print { .teams-bar, .team-select { display: none !important; } .sched-group__label { position: static; } }
+
+/* ---------- Периоды графика и ведомости: неделя, месяц, половины, свои даты ---------- */
+.period-kinds { padding: 3px; }
+.period-kinds button { min-height: 34px; padding: 0 11px; font-size: 13.5px; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+/* Компактная сетка для периода длиннее недели: узкие клетки, время смены коротко («9–18») */
+.sched--compact thead th { padding: 7px 4px; text-align: center; }
+.sched--compact .dayhead b { font-size: 14px; }
+.sched--compact .dayhead b small { font-size: 10.5px; font-weight: 560; color: var(--ink-2); }
+.sched--compact .is-today .dayhead b small { color: var(--on-accent); }
+.sched--compact td.cell { min-width: 60px; height: 52px; padding: 4px 3px; }
+.sched--compact .cell__stack { gap: 3px; }
+.sched--compact .chip { justify-content: center; padding: 5px 3px; font-size: 11.5px; gap: 2px; }
+.sched--compact .chip small { display: none; }
+.sched--compact .cell__add { inset: 4px 3px; }
+.sched--compact tfoot td { padding: 6px 4px; font-size: 11.5px; text-align: center; line-height: 1.35; }
+.sched--compact tfoot .col-name, .sched--compact tfoot .col-total { text-align: left; }
+.sched--compact tfoot .col-total { text-align: right; }
+/* Начисление по графику в итогах строки */
+.plan-pay { margin-top: 3px; font-size: 12px; font-weight: 620; color: var(--ink); font-variant-numeric: tabular-nums; }
+.col-total .plan-pay { padding-top: 3px; border-top: 1px dashed var(--line); }
+.sched-note { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; margin-top: 12px; }
+.sched-note p { font-size: 13px; max-width: 760px; }
+
+/* Выбор дней месяца в окне новой смены */
+.mpick { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line-2); border-radius: 14px; background: var(--surface-2); }
+/* float выводит legend из рамки fieldset: подпись стоит внутри блока обычной строкой */
+.mpick__title { float: left; width: 100%; padding: 0; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.mpick__quick { width: 100%; background: var(--surface-3); }
+.mpick__quick button { flex: 1 1 auto; min-height: 34px; padding: 0 10px; font-size: 13px; }
+.mpick__range { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+.mpick__range .input { background: var(--surface); min-width: 0; }
+.mpick__range .btn { min-height: 44px; }
+.mpick__info { font-size: 12.5px; }
+.mcal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.mcal__dow { padding: 2px 0; text-align: center; font-size: 11.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.mcal__day {
+  position: relative; height: 40px; min-width: 0; border: 1px solid var(--line-2); border-radius: 10px; background: var(--surface);
+  color: var(--ink); font: inherit; font-size: 13.5px; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer;
+  -webkit-tap-highlight-color: transparent; transition: background-color .15s, border-color .15s;
+}
+.mcal__day.is-weekend { background: color-mix(in srgb, var(--surface-3) 55%, var(--surface)); color: var(--ink-2); }
+.mcal__day:hover { border-color: color-mix(in srgb, var(--ink) 35%, var(--line)); }
+.mcal__day.is-today { border: 1.5px solid var(--ink-2); }
+.mcal__day[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.mcal__day[aria-pressed="true"]:hover { background: var(--accent-2); }
+.mcal__day.is-today[aria-pressed="true"] { border-color: var(--on-accent); }
+.mcal__dot { display: none; position: absolute; left: 50%; bottom: 4px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: var(--blue); }
+.mcal__day.has-shift .mcal__dot { display: block; }
+.mcal__day[aria-pressed="true"] .mcal__dot { background: var(--on-accent); }
+.mcal__day:focus-visible { border-radius: 10px; }
+
+@media (max-width: 640px) {
+  .period-kinds { width: 100%; flex-wrap: nowrap; }
+  .period-kinds button { flex: 1 1 auto; padding: 0 6px; justify-content: center; font-size: 13px; }
+  .sched--compact td.cell { min-width: 56px; }
+}
+@media (max-width: 520px) {
+  .mpick { padding: 10px; }
+  .mpick__range { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .mpick__range .btn { grid-column: 1 / -1; min-height: 40px; }
+  .mcal { gap: 3px; }
+  .mcal__day { height: 38px; font-size: 13px; }
+}
+@media print { .period-kinds { display: none !important; } }

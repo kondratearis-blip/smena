@@ -320,6 +320,10 @@ var Api = (function () {
       p.id = r.staff.id; pins[p.id] = r.pin;
     });
     store.setPrivate('demoPins', JSON.stringify(pins));
+    // Команды демо: управляющая — без команды, чтобы было видно и этот случай
+    [['Зал', '#5B8DEF', [0, 1, 3]], ['Кухня', '#27AE60', [2]], ['Доставка', '#3AAFA9', [4]]].forEach(function (t) {
+      core.handle({ action: 'saveTeam', token: admin, team: { name: t[0], color: t[1] }, members: t[2].map(function (i) { return people[i].id; }) });
+    });
 
     // Псевдослучайность с зерном — демо одинаково «живое» после сброса
     var seed = 7;
